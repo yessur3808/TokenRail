@@ -1,0 +1,56 @@
+name: macOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['src/**', 'tests/**', 'Cargo.*', 'icons/**', 'build.sh', 'Info.plist', '.github/workflows/macos.yml']
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Rust and run tests
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Build and check the universal app
+        run: |
+          UNIVERSAL=1 ./build.sh
+          ditto -x -k dist/TokenRail-macOS.zip "$RUNNER_TEMP/product"
+          app="$RUNNER_TEMP/product/TokenRail.app"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --strict --verbose=2 "$app"
+          lipo "$app/Contents/MacOS/tokenrail" -verify_arch arm64 x86_64
+      - name: Launch the extracted widget and submit one local event
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TOKENRAIL_HOME="$RUNNER_TEMP/widget-data"
+          rail="$RUNNER_TEMP/product/TokenRail.app/Contents/MacOS/tokenrail"
+          "$rail" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 4
+          echo '{"model":"local-smoke","prompt_eval_count":800,"eval_count":223}' | "$rail" record
+          "$rail" status | grep -F '1023 tokens'
+          sleep 2
+          ps -p "$pid" -o pid,etime,time,%cpu,rss,comm
+          sleep 12
+          ps -p "$pid" -o pid,etime,time,%cpu,rss,comm
+          kill -0 "$pid"
+      - name: Save tested build
+        uses: actions/upload-artifact@v4
+        with:
+          name: TokenRail-universal
+          path: dist/TokenRail-macOS.zip
+          retention-days: 7
