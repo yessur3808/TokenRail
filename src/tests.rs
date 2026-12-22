@@ -3,9 +3,11 @@ use crate::{
     model::*,
     state::*,
     storage,
+    update::{Version, detect_app_bundle, parse_release, parse_sha256_for_asset},
     usage::{Usage, parse},
 };
 use serde_json::json;
+use std::path::Path;
 
 #[test]
 fn recording_matches_today() {
@@ -402,6 +404,7 @@ fn settings_segments_and_tabs_animate_smoothly() {
         HoverTarget::Close,
         HoverTarget::Save,
         HoverTarget::Currency,
+        HoverTarget::Update,
         HoverTarget::CostRow(1),
         HoverTarget::None,
     ] {
@@ -459,4 +462,73 @@ fn multi_currency_formatting_and_legacy_compat() {
         assert!(!cur.name().is_empty());
         assert!(cur.menu_label().contains(cur.code()));
     }
+}
+
+#[test]
+fn updater_parses_versions_releases_checksums_and_bundle_paths() {
+    assert!(Version::current() >= Version(0, 3, 0));
+    assert_eq!(Version::parse("v0.3.0"), Some(Version(0, 3, 0)));
+    assert_eq!(Version::parse("1.2.10"), Some(Version(1, 2, 10)));
+    assert!(Version(0, 3, 0) > Version(0, 2, 9));
+    assert!(Version(1, 0, 0) > Version(0, 99, 99));
+    assert_eq!(Version::parse("v0.3.0-beta.1"), None);
+    assert_eq!(Version::parse("0.3"), None);
+
+    let good = json!({
+        "tag_name": "v0.3.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+            {
+                "name": "TokenRail-macOS.zip",
+                "browser_download_url": "https://github.com/yessur3808/TokenRail/releases/download/v0.3.1/TokenRail-macOS.zip"
+            },
+            {
+                "name": "SHA256SUMS",
+                "browser_download_url": "https://github.com/yessur3808/TokenRail/releases/download/v0.3.1/SHA256SUMS"
+            }
+        ]
+    });
+    let rel = parse_release(&good).unwrap();
+    assert_eq!(rel.version, Version(0, 3, 1));
+    assert_eq!(rel.tag, "v0.3.1");
+
+    // Rejects untrusted download URLs and drafts/prereleases
+    let evil = json!({
+        "tag_name": "v9.9.9",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+            { "name": "TokenRail-macOS.zip", "browser_download_url": "https://evil.example/TokenRail-macOS.zip" },
+            { "name": "SHA256SUMS", "browser_download_url": "https://github.com/yessur3808/TokenRail/releases/download/v9.9.9/SHA256SUMS" }
+        ]
+    });
+    assert!(parse_release(&evil).is_err());
+
+    let pre = json!({
+        "tag_name": "v0.4.0",
+        "draft": false,
+        "prerelease": true,
+        "assets": good["assets"]
+    });
+    assert!(parse_release(&pre).is_err());
+
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let sums = format!("{hash}  TokenRail-macOS.zip\n");
+    assert_eq!(
+        parse_sha256_for_asset(&sums, "TokenRail-macOS.zip").unwrap(),
+        hash
+    );
+    assert!(parse_sha256_for_asset("short  TokenRail-macOS.zip", "TokenRail-macOS.zip").is_err());
+
+    assert_eq!(
+        detect_app_bundle(Path::new(
+            "/Applications/TokenRail.app/Contents/MacOS/tokenrail"
+        )),
+        Some(Path::new("/Applications/TokenRail.app").to_path_buf())
+    );
+    assert_eq!(
+        detect_app_bundle(Path::new("/usr/local/bin/tokenrail")),
+        None
+    );
 }

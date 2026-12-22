@@ -8,6 +8,7 @@ mod state;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod update;
 mod usage;
 
 use std::io::{self, Read, Write};
@@ -78,8 +79,19 @@ fn run() -> Result<(), String> {
                 );
             }
         }
+        Some("update") => {
+            let force = match args.next().as_deref() {
+                None => false,
+                Some("--force" | "-f") => true,
+                _ => return Err("Usage: tokenrail update [--force]".into()),
+            };
+            if args.next().is_some() {
+                return Err("Usage: tokenrail update [--force]".into());
+            }
+            update::run_cli_update(force)?;
+        }
         Some("--help" | "-h") => println!(
-            "tokenrail                 Open the macOS sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail status          Show live totals for the selected period"
+            "tokenrail                 Open the macOS sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail status          Show live totals for the selected period\ntokenrail update          Download and install the latest macOS release"
         ),
         _ => return Err("Unknown command. Try --help.".into()),
     }

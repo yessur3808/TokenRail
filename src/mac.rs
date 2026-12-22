@@ -5,6 +5,7 @@ use crate::{
     model::*,
     state::*,
     storage::{self, directory, today},
+    update::{self, ReleaseInfo, UpdateState, Version},
 };
 use objc2::{
     DefinedClass, MainThreadOnly, define_class, msg_send,
@@ -15,6 +16,7 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::{
     cell::{Cell, RefCell},
+    sync::{Arc, Mutex},
     time::Instant,
 };
 
@@ -24,10 +26,24 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
 fn channel() -> &'static NSString {
     ns_string!("org.curie.TokenRail.usageDidChange")
 }
+fn update_channel() -> &'static NSString {
+    ns_string!("org.curie.TokenRail.updateDidChange")
+}
 pub fn notify() {
     autoreleasepool(|_| unsafe {
         NSDistributedNotificationCenter::defaultCenter()
             .postNotificationName_object_userInfo_deliverImmediately(channel(), None, None, true)
+    });
+}
+fn notify_update() {
+    autoreleasepool(|_| unsafe {
+        NSDistributedNotificationCenter::defaultCenter()
+            .postNotificationName_object_userInfo_deliverImmediately(
+                update_channel(),
+                None,
+                None,
+                true,
+            )
     });
 }
 
@@ -47,6 +63,7 @@ enum Action {
     Cancel,
     Save,
     Currency,
+    Update,
     Detail,
     Select(usize, usize),
     Quit,
@@ -62,6 +79,7 @@ struct Data {
     fields: RefCell<Vec<Retained<NSTextField>>>,
     icons: RefCell<draw::Icons>,
     hits: RefCell<Vec<(NSRect, Action)>>,
+    update: Arc<Mutex<UpdateState>>,
 }
 
 // Borderless panels normally refuse keyboard focus. Only request it for the editor.
@@ -97,13 +115,18 @@ define_class!(
             NSRectFillUsingOperation(dirty, NSCompositingOperation::Copy);
             let data = self.ivars();
             let bounds = self.bounds();
+            let update = data
+                .update
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
             draw::Canvas {
                 icons: &mut data.icons.borrow_mut(),
                 hits: &mut data.hits.borrow_mut(),
                 canvas_w: bounds.size.width,
                 canvas_h: bounds.size.height,
             }
-            .paint(&data.state.borrow(), &data.anim.borrow());
+            .paint(&data.state.borrow(), &data.anim.borrow(), &update);
         }
         #[unsafe(method(mouseEntered:))]
         fn enter(&self, event: &NSEvent) {
@@ -219,6 +242,31 @@ define_class!(
                     .set_currency(currency);
                 self.sync_anim_and_paint();
             }
+        }
+        #[unsafe(method(updateChanged:))]
+        fn update_changed(&self, _notification: &NSNotification) {
+            let relaunch = {
+                let guard = self.ivars().update.lock().ok();
+                match guard.as_deref() {
+                    Some(UpdateState::ReadyToRelaunch(path)) => Some(path.clone()),
+                    _ => None,
+                }
+            };
+            if let Some(app_path) = relaunch {
+                match update::relaunch_after_exit(&app_path) {
+                    Ok(()) => {
+                        self.stop_timer();
+                        NSApplication::sharedApplication(self.mtm()).terminate(None);
+                        return;
+                    }
+                    Err(e) => {
+                        if let Ok(mut g) = self.ivars().update.lock() {
+                            *g = UpdateState::Failed(e);
+                        }
+                    }
+                }
+            }
+            self.sync_anim_and_paint();
         }
     }
 );
@@ -340,9 +388,14 @@ impl Rail {
                         new_hover_target = HoverTarget::Save;
                     } else if s.screen == Screen::Sidebar
                         && (14.0..=214.0).contains(&lx)
-                        && (361.0..=400.0).contains(&ly)
+                        && (341.0..=374.0).contains(&ly)
                     {
                         new_hover_target = HoverTarget::Currency;
+                    } else if s.screen == Screen::Sidebar
+                        && (14.0..=346.0).contains(&lx)
+                        && (378.0..=410.0).contains(&ly)
+                    {
+                        new_hover_target = HoverTarget::Update;
                     } else if s.screen == Screen::Costs && (12.0..=348.0).contains(&lx) {
                         for slot in 0..s.visible().len() {
                             let ry = 118.0 + slot as f64 * 37.0;
@@ -529,9 +582,83 @@ impl Rail {
         let oy = bounds.size.height * 0.5 - 272.0;
         menu.popUpMenuPositioningItem_atLocation_inView(
             selected.as_deref(),
-            NSPoint::new(ox + 18.0, oy + 382.0),
+            NSPoint::new(ox + 18.0, oy + 358.0),
             Some(self),
         );
+    }
+
+    fn trigger_update_check(&self, manual: bool) {
+        let store = Arc::clone(&self.ivars().update);
+        {
+            let Ok(mut g) = store.lock() else { return };
+            match &*g {
+                UpdateState::Checking
+                | UpdateState::Installing(_)
+                | UpdateState::ReadyToRelaunch(_) => return,
+                UpdateState::Available(_) | UpdateState::UpToDate if !manual => return,
+                _ => {}
+            }
+            if manual {
+                *g = UpdateState::Checking;
+            }
+        }
+        if manual {
+            self.setNeedsDisplay(true);
+        }
+        std::thread::spawn(move || {
+            let next = match update::check_latest() {
+                Ok(rel) if rel.version > Version::current() => UpdateState::Available(rel),
+                Ok(_) => UpdateState::UpToDate,
+                Err(e) => {
+                    if manual {
+                        UpdateState::Failed(e)
+                    } else {
+                        UpdateState::Idle
+                    }
+                }
+            };
+            if let Ok(mut g) = store.lock()
+                && !matches!(
+                    &*g,
+                    UpdateState::Installing(_) | UpdateState::ReadyToRelaunch(_)
+                )
+            {
+                *g = next;
+            }
+            notify_update();
+        });
+    }
+
+    fn trigger_update_install(&self, rel: ReleaseInfo) {
+        let store = Arc::clone(&self.ivars().update);
+        {
+            let Ok(mut g) = store.lock() else { return };
+            if matches!(
+                &*g,
+                UpdateState::Installing(_) | UpdateState::ReadyToRelaunch(_)
+            ) {
+                return;
+            }
+            *g = UpdateState::Installing(format!("Downloading {}…", rel.tag));
+        }
+        self.setNeedsDisplay(true);
+        std::thread::spawn(move || {
+            let target = update::default_install_target();
+            let store_progress = Arc::clone(&store);
+            let outcome = update::install_release(&rel, &target, move |msg| {
+                if let Ok(mut g) = store_progress.lock() {
+                    *g = UpdateState::Installing(msg.to_string());
+                }
+                notify_update();
+            });
+            if let Ok(mut g) = store.lock() {
+                *g = match outcome {
+                    Ok(path) => UpdateState::ReadyToRelaunch(path),
+                    Err(e) => UpdateState::Failed(e),
+                };
+            }
+            notify_update();
+        });
     }
 
     fn reload(&self, close: bool) {
@@ -636,6 +763,25 @@ impl Rail {
                 self.show_currency_menu(current);
                 return;
             }
+            Action::Update => {
+                drop(s);
+                let current = self
+                    .ivars()
+                    .update
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                match current {
+                    UpdateState::Available(rel) => self.trigger_update_install(rel),
+                    UpdateState::Idle | UpdateState::UpToDate | UpdateState::Failed(_) => {
+                        self.trigger_update_check(true)
+                    }
+                    UpdateState::Checking
+                    | UpdateState::Installing(_)
+                    | UpdateState::ReadyToRelaunch(_) => {}
+                }
+                return;
+            }
             Action::Select(row, index) => {
                 let prefs = &mut s.db.settings;
                 match row {
@@ -693,6 +839,8 @@ impl Rail {
             }
             Action::Quit => unreachable!(),
         }
+        let entered_settings =
+            matches!(before, Screen::Dot | Screen::Rail) && matches!(s.screen, Screen::Sidebar);
         let rebuild = before != s.screen
             && (matches!(before, Screen::Edit(_)) || matches!(s.screen, Screen::Edit(_)));
         drop(s);
@@ -701,6 +849,9 @@ impl Rail {
             self.delay_hide(0.55);
         }
         self.sync_anim_and_paint();
+        if entered_settings {
+            self.trigger_update_check(false);
+        }
         if rebuild {
             self.fields()
         }
@@ -779,6 +930,12 @@ pub fn launch() {
                 &rail,
                 sel!(refreshRail:),
                 Some(channel()),
+                None,
+            );
+            NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &rail,
+                sel!(updateChanged:),
+                Some(update_channel()),
                 None,
             );
             for event in [

@@ -1,6 +1,9 @@
 //! Fluid AppKit vector rendering driven by the on-demand spring engine.
 use super::*;
-use crate::anim::{Anim, rail_total_height, smoothstep};
+use crate::{
+    anim::{Anim, rail_total_height, smoothstep},
+    update::{UpdateState, Version},
+};
 use objc2::runtime::AnyObject;
 use std::{collections::HashMap, f64::consts::FRAC_PI_2};
 
@@ -412,7 +415,7 @@ impl Canvas<'_> {
         self.hits.push((r, a))
     }
 
-    pub fn paint(&mut self, s: &State, a: &Anim) {
+    pub fn paint(&mut self, s: &State, a: &Anim, update: &UpdateState) {
         self.hits.clear();
         let right = self.canvas_w;
         let center_y = self.canvas_h * 0.5;
@@ -458,7 +461,7 @@ impl Canvas<'_> {
         if settings_alpha > 0.004 {
             NSGraphicsContext::saveGraphicsState_class();
             shell.addClip();
-            self.paint_settings_contents(s, a, right, center_y, settings_alpha);
+            self.paint_settings_contents(s, a, update, right, center_y, settings_alpha);
             NSGraphicsContext::restoreGraphicsState_class();
         }
 
@@ -472,6 +475,10 @@ impl Canvas<'_> {
             a.gear_rot.value,
             a.gear_hover.value,
         );
+        if a.gear_vis.value > 0.35 && matches!(update, UpdateState::Available(_)) {
+            let dot_a = a.gear_vis.value.clamp(0.0, 1.0);
+            circle_a(gear_x + 12.0, gear_y - 12.0, 3.3, MINT, dot_a);
+        }
         if a.gear_vis.value > 0.35 {
             let gear_action = match s.screen {
                 Screen::Rail => Some(Action::Sidebar),
@@ -784,10 +791,12 @@ impl Canvas<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_settings_contents(
         &mut self,
         s: &State,
         a: &Anim,
+        update: &UpdateState,
         right: f64,
         center_y: f64,
         alpha: f64,
@@ -866,7 +875,7 @@ impl Canvas<'_> {
         {
             let out_a = smoothstep(0.40, 0.0, swap) * alpha;
             let dx = -dir * 10.0 * swap;
-            self.paint_settings_body(s, a, prev, ox + dx, oy, out_a, false);
+            self.paint_settings_body(s, a, update, prev, ox + dx, oy, out_a, false);
         }
 
         let in_t = if a.settings_prev.is_some() {
@@ -880,7 +889,16 @@ impl Canvas<'_> {
         } else {
             0.0
         };
-        self.paint_settings_body(s, a, a.settings_curr, ox + dx, oy, in_a, interactive);
+        self.paint_settings_body(
+            s,
+            a,
+            update,
+            a.settings_curr,
+            ox + dx,
+            oy,
+            in_a,
+            interactive,
+        );
 
         if !s.error.is_empty() {
             left_a(&s.error, ox + 20.0, oy + 402.0, 12.0, RED, alpha, 320.0)
@@ -922,6 +940,7 @@ impl Canvas<'_> {
         &mut self,
         s: &State,
         a: &Anim,
+        update: &UpdateState,
         screen: Screen,
         ox: f64,
         oy: f64,
@@ -983,12 +1002,12 @@ impl Canvas<'_> {
                         "and daily limits for each model in Token costs.",
                     ),
                 };
-                left_a(l1, ox + 20.0, oy + 325.0, 12.0, DIM, alpha, 320.0);
-                left_a(l2, ox + 20.0, oy + 343.0, 12.0, DIM, alpha, 320.0);
+                left_a(l1, ox + 20.0, oy + 313.0, 12.0, DIM, alpha, 320.0);
+                left_a(l2, ox + 20.0, oy + 329.0, 12.0, DIM, alpha, 320.0);
                 let cur_hov = a.currency_hover.value.clamp(0.0, 1.0);
                 if cur_hov > 0.01 {
                     rounded_a(
-                        rect(ox + 14.0, oy + 364.0, 198.0, 32.0),
+                        rect(ox + 14.0, oy + 342.0, 198.0, 30.0),
                         9.0,
                         0x17191d,
                         alpha * cur_hov,
@@ -996,21 +1015,137 @@ impl Canvas<'_> {
                 }
                 let cur = prefs.currency();
                 let cur_label = format!("Currency    {} {}  ▾", cur.symbol().trim(), cur.code());
-                left_a(&cur_label, ox + 20.0, oy + 380.0, 12.0, WHITE, alpha, 192.0);
+                left_a(&cur_label, ox + 20.0, oy + 357.0, 12.0, WHITE, alpha, 192.0);
                 if interactive {
-                    self.hit(rect(ox + 14.0, oy + 361.0, 200.0, 39.0), Action::Currency);
+                    self.hit(rect(ox + 14.0, oy + 341.0, 200.0, 33.0), Action::Currency);
                 }
                 right_a(
                     "Quit TokenRail",
                     ox + 340.0,
-                    oy + 380.0,
+                    oy + 357.0,
                     12.0,
                     DIM,
                     alpha,
                     115.0,
                 );
                 if interactive {
-                    self.hit(rect(ox + 222.0, oy + 361.0, 121.0, 39.0), Action::Quit);
+                    self.hit(rect(ox + 222.0, oy + 341.0, 121.0, 33.0), Action::Quit);
+                }
+
+                if s.error.is_empty() {
+                    let upd_hov = a.update_hover.value.clamp(0.0, 1.0);
+                    let row_rect = rect(ox + 16.0, oy + 379.0, 328.0, 30.0);
+                    let ver = Version::current();
+                    match update {
+                        UpdateState::Available(rel) => {
+                            let bg = lerp_color(0x0f211c, 0x16322a, upd_hov);
+                            rounded_a(row_rect, 9.0, bg, alpha);
+                            left_a(
+                                "Update available",
+                                ox + 26.0,
+                                oy + 394.0,
+                                12.0,
+                                MINT,
+                                alpha,
+                                150.0,
+                            );
+                            right_a(
+                                &format!("Install {}  ↓", rel.tag),
+                                ox + 334.0,
+                                oy + 394.0,
+                                12.0,
+                                WHITE,
+                                alpha,
+                                150.0,
+                            );
+                        }
+                        UpdateState::Installing(msg) => {
+                            rounded_a(row_rect, 9.0, 0x131518, alpha);
+                            mid_a(msg, ox + 180.0, oy + 394.0, 12.0, MINT, alpha, 310.0);
+                        }
+                        UpdateState::ReadyToRelaunch(_) => {
+                            rounded_a(row_rect, 9.0, 0x0f211c, alpha);
+                            mid_a(
+                                "Relaunching…",
+                                ox + 180.0,
+                                oy + 394.0,
+                                12.0,
+                                MINT,
+                                alpha,
+                                310.0,
+                            );
+                        }
+                        UpdateState::Checking => {
+                            left_a(
+                                &format!("v{ver}"),
+                                ox + 20.0,
+                                oy + 394.0,
+                                11.0,
+                                MUTE,
+                                alpha,
+                                120.0,
+                            );
+                            right_a(
+                                "Checking for updates…",
+                                ox + 340.0,
+                                oy + 394.0,
+                                11.0,
+                                DIM,
+                                alpha,
+                                180.0,
+                            );
+                        }
+                        UpdateState::UpToDate => {
+                            if upd_hov > 0.01 {
+                                rounded_a(row_rect, 9.0, 0x17191d, alpha * upd_hov);
+                            }
+                            left_a(
+                                &format!("v{ver}  ·  Up to date"),
+                                ox + 20.0,
+                                oy + 394.0,
+                                11.0,
+                                MUTE,
+                                alpha,
+                                200.0,
+                            );
+                            let fg = lerp_color(DIM, WHITE, upd_hov);
+                            right_a("Check", ox + 340.0, oy + 394.0, 11.0, fg, alpha, 80.0);
+                        }
+                        UpdateState::Idle => {
+                            if upd_hov > 0.01 {
+                                rounded_a(row_rect, 9.0, 0x17191d, alpha * upd_hov);
+                            }
+                            left_a(
+                                &format!("v{ver}"),
+                                ox + 20.0,
+                                oy + 394.0,
+                                11.0,
+                                MUTE,
+                                alpha,
+                                120.0,
+                            );
+                            let fg = lerp_color(DIM, WHITE, upd_hov);
+                            right_a(
+                                "Check for updates",
+                                ox + 340.0,
+                                oy + 394.0,
+                                11.0,
+                                fg,
+                                alpha,
+                                160.0,
+                            );
+                        }
+                        UpdateState::Failed(err) => {
+                            if upd_hov > 0.01 {
+                                rounded_a(row_rect, 9.0, 0x17191d, alpha * upd_hov);
+                            }
+                            left_a(err, ox + 20.0, oy + 394.0, 11.0, RED, alpha, 255.0);
+                            right_a("Retry", ox + 340.0, oy + 394.0, 11.0, WHITE, alpha, 60.0);
+                        }
+                    }
+                    if interactive {
+                        self.hit(rect(ox + 14.0, oy + 378.0, 332.0, 32.0), Action::Update);
+                    }
                 }
             }
             Screen::Costs => self.paint_costs(s, a, ox, oy, alpha, interactive),

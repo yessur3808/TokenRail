@@ -16,6 +16,18 @@
 
 ## Install
 
+### Fast install or update (recommended)
+
+Works for both fresh installs and upgrading any older version (`0.1.0+`) in ~2 seconds. It verifies the SHA-256 checksum, replaces `TokenRail.app` atomically while preserving your saved usage data, clears quarantine, and relaunches automatically:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yessur3808/TokenRail/main/install.sh | bash
+```
+
+Once installed (`0.3.0+`), TokenRail also includes a **one-click updater** inside **Settings → Sidebar** (plus `tokenrail update` from Terminal). It checks only when you open Settings — never polling in the background.
+
+### Manual download
+
 1. **[Download TokenRail-macOS.zip](https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip)**. The same download works on Apple Silicon and Intel. You don’t need Rust, Xcode or a model account to try it.
 2. In Finder, open **Downloads**. Double-click the ZIP if Safari hasn’t already unpacked it. Drag **TokenRail.app** into **Applications**.
 3. Open **TokenRail** from Applications. Look halfway down the **right edge of your primary display**. The panel folds into a white dot after three seconds. Move your pointer over the dot to bring it back.
