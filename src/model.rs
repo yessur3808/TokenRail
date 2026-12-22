@@ -2,12 +2,26 @@ use crate::usage::{Usage, valid_name};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Default, Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[derive(Default, Clone, Copy, PartialEq, Serialize, Debug)]
 pub enum Source {
     #[default]
-    Demo,
-    Manual,
     Live,
+    Manual,
+}
+
+impl<'de> Deserialize<'de> for Source {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        match raw.as_str() {
+            "Manual" => Ok(Self::Manual),
+            // Legacy configs saved before 0.6 may still say "Demo"; migrate cleanly to Live.
+            "Live" | "Demo" => Ok(Self::Live),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["Live", "Manual"],
+            )),
+        }
+    }
 }
 #[derive(Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Display {
@@ -200,21 +214,42 @@ impl Currency {
     }
 }
 
-#[derive(Default, Clone, Copy, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
     pub source: Source,
+    #[serde(default)]
     pub display: Display,
+    #[serde(default)]
     pub period: Period,
     #[serde(default)]
     pub usd: bool,
     #[serde(default)]
     pub currency: Option<Currency>,
-    /// Opt-in incremental auto-capture from local AI tools & models.
-    #[serde(default)]
+    /// Automatic event-driven log capture from supported local AI agents & local models.
+    #[serde(default = "default_true")]
     pub auto_capture: bool,
     /// Show expanded hover cards, token splits, sparklines, and secondary rail metrics.
     #[serde(default)]
     pub verbose: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            source: Source::Live,
+            display: Display::Percent,
+            period: Period::Today,
+            usd: false,
+            currency: None,
+            auto_capture: true,
+            verbose: false,
+        }
+    }
 }
 impl Settings {
     pub fn currency(self) -> Currency {
@@ -541,16 +576,15 @@ pub const MAX_RAIL: usize = 8;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Store {
+    #[serde(default)]
     pub settings: Settings,
-    pub demo_rates: Option<[[f64; 4]; 3]>,
+    #[serde(default)]
     pub manual: Vec<Model>,
+    #[serde(default)]
     pub live: Vec<Model>,
     /// Models the user explicitly deleted so local discovery does not re-add them.
     #[serde(default)]
     pub dismissed: Vec<String>,
-    #[cfg(any(test, target_os = "macos"))]
-    #[serde(skip)]
-    pub demo: Vec<Model>,
 }
 impl Store {
     // Ledgers written before 0.5 had no visibility settings.
@@ -573,7 +607,6 @@ impl Store {
         match self.settings.source {
             Source::Manual => &self.manual,
             Source::Live => &self.live,
-            Source::Demo => &self.demo,
         }
     }
     #[cfg(any(test, target_os = "macos"))]
@@ -581,43 +614,6 @@ impl Store {
         match self.settings.source {
             Source::Manual => &mut self.manual,
             Source::Live => &mut self.live,
-            Source::Demo => &mut self.demo,
-        }
-    }
-    #[cfg(any(test, target_os = "macos"))]
-    pub fn examples(&mut self, today: i32) {
-        self.demo.clear();
-        // Keep exact demo totals (€0.58 / €2.44 / €2.60) while showcasing cache savings & calls.
-        for (name, daily, input, cached, output, calls, reasoning) in [
-            ("GPT-6.3 Astra", 2.77, 20000, 40000, 10000, 14, 2400),
-            ("Claude Sonnet 5.5", 3.33, 60000, 140000, 50000, 31, 8500),
-            ("Decider v1.3", 4.99, 78000, 120000, 50000, 22, 14000),
-        ] {
-            let mut m = Model::new(name.into());
-            m.daily = daily;
-            m.rates = self
-                .demo_rates
-                .map(|r| r[self.demo.len()])
-                .unwrap_or([10., 34., 1., 12.5]);
-            for ago in 0..30 {
-                let factor = if ago == 0 {
-                    100
-                } else {
-                    20 + ((ago as u64 * 47) % 95)
-                };
-                m.days.insert(
-                    today - ago,
-                    Usage {
-                        input: input * factor / 100,
-                        output: output * factor / 100,
-                        cached: cached * factor / 100,
-                        calls: (calls * factor / 100).max(1),
-                        reasoning: reasoning * factor / 100,
-                        ..Usage::default()
-                    },
-                );
-            }
-            self.demo.push(m);
         }
     }
     pub fn record(&mut self, today: i32, name: String, usage: Usage) -> Result<(), String> {

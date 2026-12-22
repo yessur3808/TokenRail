@@ -1061,7 +1061,7 @@ impl Canvas<'_> {
                     oy,
                     143.0,
                     "Usage data",
-                    &["Demo", "Manual", "Live feed"],
+                    &["Live feed", "Manual"],
                     a.seg_pos[1].value,
                     1,
                     alpha,
@@ -1083,7 +1083,7 @@ impl Canvas<'_> {
                     (
                         284.0,
                         "Auto-capture",
-                        "Claude, Codex & local models",
+                        "Claude, Codex, Gemini & local",
                         a.capture_hover.value,
                         a.auto_capture_t.value,
                         Action::AutoCapture,
@@ -1265,7 +1265,7 @@ impl Canvas<'_> {
                         alpha,
                     )
                 }
-                if safe_index.is_some() && prefs.source != Source::Demo {
+                if safe_index.is_some() {
                     left_a(
                         if s.confirm {
                             "Click again to remove usage"
@@ -1285,11 +1285,7 @@ impl Canvas<'_> {
                 }
                 if s.error.is_empty() {
                     left_a(
-                        if prefs.source == Source::Demo {
-                            "Example rates per million tokens."
-                        } else {
-                            "A zero spend limit uses the daily token limit."
-                        },
+                        "A zero spend limit uses the daily token limit.",
                         ox + 20.0,
                         oy + 401.0,
                         12.0,
@@ -1318,13 +1314,10 @@ impl Canvas<'_> {
         let summary_a = alpha * (1.0 - detail_t);
         let detail_a = alpha * detail_t;
 
-        let selectable = prefs.source != Source::Demo;
-        if selectable {
-            let count = format!("{} / {MAX_RAIL} on rail", s.rail_visible().count());
-            right_a(&count, ox + 294.0, oy + 51.0, 11.0, DIM, alpha, 94.0);
-            left_a("Rail", ox + 20.0, oy + 78.0, 11.0, MUTE, alpha, 34.0);
-        }
-        let name_x = if selectable { 58.0 } else { 43.0 };
+        let count = format!("{} / {MAX_RAIL} on rail", s.rail_visible().count());
+        right_a(&count, ox + 294.0, oy + 51.0, 11.0, DIM, alpha, 94.0);
+        left_a("Rail", ox + 20.0, oy + 78.0, 11.0, MUTE, alpha, 34.0);
+        let name_x = 58.0;
         left_a("Model", ox + name_x, oy + 78.0, 11.0, MUTE, alpha, 78.0);
         let columns = [ox + 214.0, ox + 277.0, ox + 340.0];
         if summary_a > 0.004 {
@@ -1376,22 +1369,17 @@ impl Canvas<'_> {
                     row_alpha * row_hov,
                 );
             }
-            if selectable {
-                toggle_switch(
-                    ox + 16.0 + row_dx,
-                    y - 9.0,
-                    a.row_enabled[slot].value,
-                    row_alpha,
+            toggle_switch(
+                ox + 16.0 + row_dx,
+                y - 9.0,
+                a.row_enabled[slot].value,
+                row_alpha,
+            );
+            if interactive {
+                self.hit(
+                    rect(ox + 12.0, y - COST_ROW_HEIGHT / 2.0, 42.0, COST_ROW_HEIGHT),
+                    Action::ToggleModel(i),
                 );
-                if interactive {
-                    self.hit(
-                        rect(ox + 12.0, y - COST_ROW_HEIGHT / 2.0, 42.0, COST_ROW_HEIGHT),
-                        Action::ToggleModel(i),
-                    );
-                }
-            } else {
-                self.icons
-                    .draw(&m.name, ox + 28.0 + row_dx, y, 15.0, row_alpha);
             }
             left_a(
                 &m.name,
@@ -1441,7 +1429,7 @@ impl Canvas<'_> {
 
         if models.is_empty() {
             mid_a(
-                "No usage yet",
+                "No models yet",
                 ox + 180.0,
                 oy + 137.0,
                 15.0,
@@ -1450,7 +1438,7 @@ impl Canvas<'_> {
                 310.0,
             );
             mid_a(
-                "Add a model below to get started.",
+                "Use Claude, Codex, Gemini or click + Add model.",
                 ox + 180.0,
                 oy + 164.0,
                 12.0,
@@ -1537,8 +1525,7 @@ impl Canvas<'_> {
             (format!("Local inference speed: {tps:.0} tok/s"), MINT)
         } else {
             let fallback = match prefs.source {
-                Source::Demo => "Demo estimates use example rates.",
-                Source::Live => "Set prices for each model. Rates start at zero.",
+                Source::Live => "Auto-captures Claude, Codex, Gemini, OpenCode & local.",
                 Source::Manual => "Select a model to edit today's usage and rates.",
             };
             (fallback.to_string(), DIM)
@@ -1569,29 +1556,17 @@ impl Canvas<'_> {
         }
         line_a(ox + 20.0, oy + 337.0, 320.0, alpha);
 
-        if prefs.source != Source::Demo {
-            left_a(
-                "+  Add model",
-                ox + 20.0,
-                oy + 360.0,
-                13.0,
-                WHITE,
-                alpha,
-                210.0,
-            );
-            if interactive {
-                self.hit(rect(ox + 15.0, oy + 340.0, 180.0, 40.0), Action::Edit(None));
-            }
-        } else {
-            left_a(
-                "Select a model to edit rates",
-                ox + 20.0,
-                oy + 360.0,
-                12.0,
-                DIM,
-                alpha,
-                220.0,
-            );
+        left_a(
+            "+  Add model",
+            ox + 20.0,
+            oy + 360.0,
+            13.0,
+            WHITE,
+            alpha,
+            210.0,
+        );
+        if interactive {
+            self.hit(rect(ox + 15.0, oy + 340.0, 180.0, 40.0), Action::Edit(None));
         }
 
         if s.costs_pages() > 1 {

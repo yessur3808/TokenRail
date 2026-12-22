@@ -561,13 +561,18 @@ impl Anim {
         // 6. Per-slot ring progress, hover & pin targets (up to MAX_RAIL = 8)
         let models = s.db.models();
         let active_open = if in_rail { s.open() } else { None };
+        let snap_hidden_rings = in_dot && self.rail_alpha.value < 0.01;
         for slot in 0..MAX_RAIL {
             if let Some(idx) = rail_vis.next() {
                 let frac = models[idx]
                     .summary(s.day, prefs.period)
                     .fraction()
                     .clamp(0.0, 1.0);
-                self.ring_frac[slot].set_target(frac, 0.52, 0.94);
+                if snap_hidden_rings {
+                    self.ring_frac[slot].snap(frac);
+                } else {
+                    self.ring_frac[slot].set_target(frac, 0.52, 0.94);
+                }
                 self.slot_hover[slot].set_target(
                     if active_open == Some(idx) { 1.0 } else { 0.0 },
                     0.26,
@@ -579,7 +584,11 @@ impl Anim {
                     0.94,
                 );
             } else {
-                self.ring_frac[slot].set_target(0.0, 0.40, 0.94);
+                if snap_hidden_rings {
+                    self.ring_frac[slot].snap(0.0);
+                } else {
+                    self.ring_frac[slot].set_target(0.0, 0.40, 0.94);
+                }
                 self.slot_hover[slot].set_target(0.0, 0.24, 1.0);
                 self.pin_active[slot].set_target(0.0, 0.24, 1.0);
             }

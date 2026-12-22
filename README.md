@@ -51,17 +51,16 @@ Expect `TokenRail-macOS.zip: OK`. If the result differs, discard the ZIP and dow
 
 ## Your first minute
 
-**TokenRail starts in Demo mode.** The three rings use example data. Hover over Claude to see €2.44 spent and €0.89 left. Click the ring or pushpin to leave the card open. Click again to unpin.
+**TokenRail starts straight in Live feed with automatic local capture enabled** — no fake demo data. If you already use **Claude Code**, **Codex CLI**, **Gemini CLI**, **OpenCode**, **Ollama**, or **LM Studio** on your Mac, your real models and usage populate automatically.
 
 Click the **gear** or right-click the rail. In **Sidebar**, choose how to supply your numbers.
 
 | Mode | Best for | What to do |
 | --- | --- | --- |
-| Demo | Exploring the interface | Switch between Percent, currency and Tokens. The examples stay separate from your own usage. |
-| Manual | Entering a dashboard total without code | Open **Token costs → Add model**, set a limit, then enter today’s counts or spending. Choose **Done → Save changes**. |
-| Live feed | Recording usage from a client or local model | Select **Live feed → Save changes** and [send a usage event](#connect-a-model). New model IDs appear automatically. |
+| Live feed | Automatic local agent logs, local models, or piped API responses | Enabled by default. Uses macOS `FSEvents` (zero polling, 0.0% idle CPU) to ingest new usage as local agents write logs, plus `record`, `tap`, and `serve`. |
+| Manual | Entering a dashboard total without code | Switch to **Manual**, open **Token costs → Add model**, set a limit, then enter today’s counts or spending. Choose **Done → Save changes**. |
 
-**Want a quick manual example?** Name a model `My assistant`, enter `5` as the daily spend limit and `1.25` as extra spend today. Leave token counts at zero. After saving, you’ll see **25%** used and **3.75** left in your chosen currency. Manual entries replace today’s values. Only add extra spend for charges the token rates don’t already cover.
+**Want a quick manual example?** Switch to **Manual**, name a model `My assistant`, enter `5` as the daily spend limit and `1.25` as extra spend today. Leave token counts at zero. After saving, you’ll see **25%** used and **3.75** left in your chosen currency. Manual entries replace today’s values. Only add extra spend for charges the token rates don’t already cover.
 
 ### Choose your eight rings
 
@@ -77,7 +76,12 @@ Enable **Settings → Sidebar → Verbose** for input, output, cache and a seven
 
 TokenRail supports three zero-key ways to capture real usage in **Live feed** mode:
 
-1. **Auto-capture** reads usage from Claude Code and Codex CLI logs in `~/.claude/projects/` and `~/.codex/sessions/`. Enable **Settings → Sidebar → Auto-capture → Save changes** to switch to Live feed. TokenRail checks on launch, when expanding the rail and when opening or saving settings. Scans are spaced at least five seconds apart. Run `/Applications/TokenRail.app/Contents/MacOS/tokenrail sync` for a one-time scan.
+1. **Automatic real-time log capture (on by default)**: Watches supported local agent log folders via macOS `FSEvents` (event-driven, zero polling, 0.0% idle CPU) and incrementally imports new turns as they finish:
+   - **Claude Code** (`~/.claude/projects/`, `~/.config/claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects`)
+   - **Codex CLI** (`~/.codex/sessions/`, or `$CODEX_HOME/sessions`)
+   - **Gemini CLI** (`~/.gemini/tmp/*/chats/*.json`)
+   - **OpenCode** (`~/.local/share/opencode/storage/message/**/*.json`)
+   Toggle **Settings → Sidebar → Auto-capture** anytime, or run `/Applications/TokenRail.app/Contents/MacOS/tokenrail sync` for a manual one-time scan.
 2. **Local HTTP collector (`tokenrail serve`)**: Start a localhost-only collector (`127.0.0.1:4319`) for apps, scripts, or proxies that prefer HTTP over shell piping:
    ```sh
    /Applications/TokenRail.app/Contents/MacOS/tokenrail serve

@@ -1,9 +1,10 @@
-//! Local AI agent log auto-capture (Claude Code & Codex CLI) and
-//! zero-dependency localhost HTTP collector (`tokenrail serve`).
+//! Automatic local AI agent log capture (Claude Code, Codex CLI, Gemini CLI,
+//! OpenCode), local weight discovery (Ollama, LM Studio), and zero-dependency
+//! localhost HTTP collector (`tokenrail serve`).
 //!
-//! Designed for 0.0% idle CPU: log capture runs strictly on demand with
-//! incremental file-offset + mtime cursors so unchanged files are skipped in
-//! microseconds and events are never double-counted.
+//! Designed for 0.0% idle CPU: on macOS, `FSEvents` wakes capture only when
+//! watched agent log folders change, and incremental file-offset + mtime
+//! cursors skip unchanged files in microseconds without double-counting.
 
 use crate::{
     model::Store,
@@ -96,17 +97,51 @@ pub fn parse_iso_day(ts: &str) -> Option<i32> {
 enum AgentKind {
     ClaudeCode,
     CodexCli,
+    GeminiCli,
+    OpenCode,
 }
 
 fn default_agent_roots() -> Vec<(AgentKind, PathBuf)> {
-    let Ok(home) = std::env::var("HOME") else {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Vec::new();
     };
-    let home = PathBuf::from(home);
-    vec![
+    let mut roots = vec![
         (AgentKind::ClaudeCode, home.join(".claude/projects")),
+        (AgentKind::ClaudeCode, home.join(".config/claude/projects")),
         (AgentKind::CodexCli, home.join(".codex/sessions")),
-    ]
+        (AgentKind::GeminiCli, home.join(".gemini/tmp")),
+        (
+            AgentKind::OpenCode,
+            home.join(".local/share/opencode/storage/message"),
+        ),
+    ];
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from) {
+        roots.push((AgentKind::ClaudeCode, dir.join("projects")));
+    }
+    if let Some(dir) = std::env::var_os("CODEX_HOME").map(PathBuf::from) {
+        roots.push((AgentKind::CodexCli, dir.join("sessions")));
+    }
+    roots
+}
+
+/// Specific local agent & model directories watched via macOS FSEvents when auto-capture is enabled.
+#[cfg(any(test, target_os = "macos"))]
+pub fn watched_directories() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = default_agent_roots()
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let ollama = std::env::var_os("OLLAMA_MODELS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".ollama/models"));
+        dirs.push(ollama.join("manifests"));
+        dirs.push(home.join(".lmstudio/models"));
+        dirs.push(home.join(".cache/lm-studio/models"));
+    }
+    dirs.sort();
+    dirs.dedup();
+    dirs
 }
 
 fn read_cursor(dir: &Path) -> CaptureCursor {
@@ -130,8 +165,9 @@ fn write_cursor(dir: &Path, cursor: &CaptureCursor) -> Result<(), String> {
     fs::rename(&temp, dir.join("capture.json")).map_err(|e| e.to_string())
 }
 
-fn collect_recent_jsonl(
+fn collect_recent_files(
     root: &Path,
+    ext: &str,
     cutoff_secs: u64,
     depth: usize,
     out: &mut Vec<(PathBuf, u64, u64)>,
@@ -149,9 +185,9 @@ fn collect_recent_jsonl(
         }
         let path = entry.path();
         if ft.is_dir() {
-            collect_recent_jsonl(&path, cutoff_secs, depth + 1, out);
+            collect_recent_files(&path, ext, cutoff_secs, depth + 1, out);
         } else if ft.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+            && path.extension().and_then(|e| e.to_str()) == Some(ext)
             && let Ok(meta) = entry.metadata()
         {
             let mtime = meta
@@ -375,6 +411,174 @@ fn parse_codex_batch(
     out
 }
 
+/// Parses Gemini CLI session JSON files (`~/.gemini/tmp/<hash>/chats/session-*.json`).
+/// Returns `None` if the file could not be read or parsed (e.g. mid-write) so it is retried next sync.
+fn parse_gemini_file(
+    path: &Path,
+    cursor: &mut FileCursor,
+    fallback_day: i32,
+) -> Option<Vec<(i32, String, Usage)>> {
+    // Only inspect chat session files under `chats/`.
+    if path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        != Some("chats")
+    {
+        return Some(Vec::new());
+    }
+    let bytes = fs::read(path).ok()?;
+    let v = serde_json::from_slice::<Value>(&bytes).ok()?;
+    let Some(messages) = v["messages"].as_array() else {
+        return Some(Vec::new());
+    };
+    let session_id = v["sessionId"].as_str().unwrap_or("");
+    let existing: HashSet<String> = cursor.seen_ids.iter().cloned().collect();
+    let mut out = Vec::new();
+
+    for (idx, msg) in messages.iter().enumerate() {
+        if msg["type"].as_str() != Some("gemini") {
+            continue;
+        }
+        let Some(tok) = msg.get("tokens").filter(|t| t.is_object()) else {
+            continue;
+        };
+        let id = msg["id"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{session_id}:{idx}"));
+        if existing.contains(&id) {
+            continue;
+        }
+        let input_raw = tok["input"].as_u64().unwrap_or(0);
+        let output_raw = tok["output"].as_u64().unwrap_or(0);
+        let cached = tok["cached"].as_u64().unwrap_or(0);
+        let thoughts = tok["thoughts"].as_u64().unwrap_or(0);
+        let tool = tok["tool"].as_u64().unwrap_or(0);
+        if input_raw == 0 && output_raw == 0 && cached == 0 && thoughts == 0 && tool == 0 {
+            continue;
+        }
+        let model = msg["model"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .unwrap_or("Gemini CLI")
+            .to_string();
+        let day = msg["timestamp"]
+            .as_str()
+            .and_then(parse_iso_day)
+            .unwrap_or(fallback_day);
+        let out_total = output_raw + thoughts;
+        out.push((
+            day,
+            model,
+            Usage {
+                input: input_raw.saturating_sub(cached) + tool,
+                output: out_total,
+                cached,
+                calls: 1,
+                reasoning: thoughts.min(out_total),
+                ..Usage::default()
+            },
+        ));
+        cursor.seen_ids.push(id);
+    }
+    if cursor.seen_ids.len() > MAX_SEEN_IDS {
+        let drop_n = cursor.seen_ids.len() - MAX_SEEN_IDS;
+        cursor.seen_ids.drain(0..drop_n);
+    }
+    Some(out)
+}
+
+/// Parses OpenCode per-message JSON files (`~/.local/share/opencode/storage/message/<session>/<msg>.json`).
+/// Returns `None` on unreadable/malformed JSON or in-flight assistant turns so they are retried next sync.
+fn parse_opencode_file(
+    path: &Path,
+    cursor: &mut FileCursor,
+    fallback_day: i32,
+) -> Option<Vec<(i32, String, Usage)>> {
+    let bytes = fs::read(path).ok()?;
+    let v = serde_json::from_slice::<Value>(&bytes).ok()?;
+    if v["role"].as_str() != Some("assistant") {
+        return Some(Vec::new());
+    }
+    // Wait until the message has finished streaming (`time.completed` is set).
+    // When completed, the file grows/updates its mtime so it will be scanned again automatically.
+    let Some(completed_ms) = v.pointer("/time/completed").and_then(Value::as_i64) else {
+        return Some(Vec::new());
+    };
+    let Some(tok) = v.get("tokens").filter(|t| t.is_object()) else {
+        return Some(Vec::new());
+    };
+    let id = v["id"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned))
+        .unwrap_or_default();
+    if !id.is_empty() && cursor.seen_ids.iter().any(|s| s == &id) {
+        return Some(Vec::new());
+    }
+    let input = tok["input"].as_u64().unwrap_or(0);
+    let output = tok["output"].as_u64().unwrap_or(0);
+    let reasoning = tok["reasoning"].as_u64().unwrap_or(0);
+    let cached = tok
+        .pointer("/cache/read")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let write = tok
+        .pointer("/cache/write")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cost = v["cost"]
+        .as_f64()
+        .filter(|n| (0.0..=1e12).contains(n))
+        .unwrap_or(0.0);
+    if input == 0 && output == 0 && cached == 0 && write == 0 && cost == 0.0 {
+        return Some(Vec::new());
+    }
+    let model = v["modelID"]
+        .as_str()
+        .or_else(|| v["model"].as_str())
+        .filter(|m| !m.is_empty())
+        .unwrap_or("OpenCode")
+        .to_string();
+    let secs = if completed_ms > 10_000_000_000 {
+        completed_ms / 1000
+    } else {
+        completed_ms
+    };
+    let day = if secs > 1_000_000_000 {
+        day_from_unix(secs)
+    } else {
+        fallback_day
+    };
+    let mut delta = Usage {
+        input,
+        output,
+        cached,
+        write,
+        calls: 1,
+        reasoning: reasoning.min(output),
+        ..Usage::default()
+    };
+    if cost > 0.0 {
+        delta = Usage {
+            cost,
+            prepaid: delta.tokens(),
+            calls: 1,
+            reasoning: delta.reasoning,
+            ..Usage::default()
+        };
+    }
+    if !id.is_empty() {
+        cursor.seen_ids.push(id);
+        if cursor.seen_ids.len() > MAX_SEEN_IDS {
+            let drop_n = cursor.seen_ids.len() - MAX_SEEN_IDS;
+            cursor.seen_ids.drain(0..drop_n);
+        }
+    }
+    Some(vec![(day, model, delta)])
+}
+
 // Inspect directory entries only. Never load model weights or start a local server.
 fn entries(root: &Path, directories: bool) -> impl Iterator<Item = fs::DirEntry> {
     fs::read_dir(root)
@@ -456,6 +660,8 @@ pub fn sync_roots(
     store_dir: &Path,
     claude_root: Option<&Path>,
     codex_root: Option<&Path>,
+    gemini_root: Option<&Path>,
+    opencode_root: Option<&Path>,
     now_day: i32,
 ) -> Result<SyncReport, String> {
     let mut roots = Vec::new();
@@ -464,6 +670,12 @@ pub fn sync_roots(
     }
     if let Some(p) = codex_root {
         roots.push((AgentKind::CodexCli, p.to_path_buf()));
+    }
+    if let Some(p) = gemini_root {
+        roots.push((AgentKind::GeminiCli, p.to_path_buf()));
+    }
+    if let Some(p) = opencode_root {
+        roots.push((AgentKind::OpenCode, p.to_path_buf()));
     }
     sync_with_roots(store_dir, &roots, &[], now_day)
 }
@@ -480,6 +692,15 @@ fn sync_with_roots(
     discovered_models: &[String],
     now_day: i32,
 ) -> Result<SyncReport, String> {
+    fs::create_dir_all(store_dir).map_err(|e| e.to_string())?;
+    let lock = File::options()
+        .mode(0o600)
+        .create(true)
+        .append(true)
+        .open(store_dir.join("capture.lock"))
+        .map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -493,8 +714,12 @@ fn sync_with_roots(
     let mut cursor_dirty = false;
 
     for (kind, root) in roots {
+        let ext = match kind {
+            AgentKind::ClaudeCode | AgentKind::CodexCli => "jsonl",
+            AgentKind::GeminiCli | AgentKind::OpenCode => "json",
+        };
         let mut files = Vec::new();
-        collect_recent_jsonl(root, cutoff, 0, &mut files);
+        collect_recent_files(root, ext, cutoff, 0, &mut files);
         for (path, mtime, size) in files {
             let key = path.to_string_lossy().into_owned();
             active_keys.insert(key.clone());
@@ -503,21 +728,44 @@ fn sync_with_roots(
                 continue;
             }
             report.files_scanned += 1;
-            if size < entry.offset {
-                entry.offset = 0;
-                entry.codex_total = 0;
-                entry.seen_ids.clear();
-            }
-            let lines = read_new_lines(&path, &mut entry.offset);
-            entry.mtime = mtime;
-            entry.size = size;
-            cursor_dirty = true;
-            if lines.is_empty() {
-                continue;
-            }
             let batch = match kind {
-                AgentKind::ClaudeCode => parse_claude_batch(&lines, entry, now_day),
-                AgentKind::CodexCli => parse_codex_batch(&lines, entry, now_day),
+                AgentKind::ClaudeCode | AgentKind::CodexCli => {
+                    if size < entry.offset {
+                        entry.offset = 0;
+                        entry.codex_total = 0;
+                        entry.seen_ids.clear();
+                    }
+                    let lines = read_new_lines(&path, &mut entry.offset);
+                    entry.mtime = mtime;
+                    entry.size = size;
+                    cursor_dirty = true;
+                    if lines.is_empty() {
+                        continue;
+                    }
+                    match kind {
+                        AgentKind::ClaudeCode => parse_claude_batch(&lines, entry, now_day),
+                        AgentKind::CodexCli => parse_codex_batch(&lines, entry, now_day),
+                        _ => Vec::new(),
+                    }
+                }
+                AgentKind::GeminiCli => {
+                    let Some(evs) = parse_gemini_file(&path, entry, now_day) else {
+                        continue;
+                    };
+                    entry.mtime = mtime;
+                    entry.size = size;
+                    cursor_dirty = true;
+                    evs
+                }
+                AgentKind::OpenCode => {
+                    let Some(evs) = parse_opencode_file(&path, entry, now_day) else {
+                        continue;
+                    };
+                    entry.mtime = mtime;
+                    entry.size = size;
+                    cursor_dirty = true;
+                    evs
+                }
             };
             for ev in batch {
                 report.events += 1;

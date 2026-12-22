@@ -36,7 +36,6 @@ pub const COSTS_PER_PAGE: usize = 5;
 impl State {
     pub fn load(mut db: Store, day: i32) -> Self {
         db.limit_rail();
-        db.examples(day);
         Self {
             db,
             day,
@@ -114,13 +113,11 @@ impl State {
         let m = index.map(|i| &self.db.models()[i]).unwrap_or(&fresh);
         let u = m.days.get(&self.day).copied().unwrap_or_default();
         let mut fields = vec![];
-        if self.db.settings.source != Source::Demo {
-            if index.is_none() {
-                fields.push(("Model ID", m.name.clone()))
-            }
-            fields.push(("Daily spend limit", m.daily.to_string()));
-            fields.push(("Daily token limit", m.token_cap.to_string()));
+        if index.is_none() {
+            fields.push(("Model ID", m.name.clone()))
         }
+        fields.push(("Daily spend limit", m.daily.to_string()));
+        fields.push(("Daily token limit", m.token_cap.to_string()));
         for (label, price) in [
             "Input / 1M",
             "Output / 1M",
@@ -178,12 +175,10 @@ impl State {
             }
             Ok(v)
         };
-        if source != Source::Demo {
-            m.daily = number(false)?;
-            m.token_cap = number(true)? as u64;
-            if m.daily == 0. && m.token_cap == 0 {
-                return Err("Set a spend or token limit".into());
-            }
+        m.daily = number(false)?;
+        m.token_cap = number(true)? as u64;
+        if m.daily == 0. && m.token_cap == 0 {
+            return Err("Set a spend or token limit".into());
         }
         for rate in &mut m.rates {
             *rate = number(false)?
@@ -208,9 +203,6 @@ impl State {
             self.costs_page = new_idx / COSTS_PER_PAGE;
             models.push(m);
         }
-        if source == Source::Demo {
-            self.db.demo_rates = Some(std::array::from_fn(|i| self.db.demo[i].rates));
-        }
         Ok(())
     }
 
@@ -219,7 +211,6 @@ impl State {
     pub fn save_into(&self, target: &mut Store) {
         target.settings = self.db.settings;
         target.manual.clone_from(&self.db.manual);
-        target.demo_rates = self.db.demo_rates;
         for name in &self.removals {
             if !target.dismissed.contains(name) {
                 target.dismissed.push(name.clone());

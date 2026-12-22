@@ -175,7 +175,7 @@ fn run() -> Result<(), String> {
             update::run_cli_update(force)?;
         }
         Some("--help" | "-h") => println!(
-            "tokenrail                 Open the macOS sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail sync            Import Claude Code and Codex usage, discover local models\ntokenrail serve [PORT]    Run localhost HTTP collector on 127.0.0.1 (default 4319)\ntokenrail status [-v]     Show live totals, add --verbose for breakdown and visibility\ntokenrail update          Download and install the latest macOS release"
+            "tokenrail                 Open the macOS sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail sync            Import Claude, Codex, Gemini & OpenCode logs and local models\ntokenrail serve [PORT]    Run localhost HTTP collector on 127.0.0.1 (default 4319)\ntokenrail status [-v]     Show live totals, add --verbose for breakdown and visibility\ntokenrail update          Download and install the latest macOS release"
         ),
         _ => return Err("Unknown command. Try --help.".into()),
     }

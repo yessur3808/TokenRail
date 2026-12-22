@@ -51,6 +51,137 @@ fn notify_update() {
     });
 }
 
+mod fsevents {
+    use super::*;
+    use std::ffi::{c_char, c_void};
+
+    const K_FS_EVENT_STREAM_EVENT_ID_SINCE_NOW: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+    const K_FS_EVENT_STREAM_CREATE_FLAG_IGNORE_SELF: u32 = 0x0000_0008;
+
+    #[repr(C)]
+    struct FSEventStreamContext {
+        version: isize,
+        info: *mut c_void,
+        retain: Option<extern "C" fn(*const c_void) -> *const c_void>,
+        release: Option<extern "C" fn(*const c_void)>,
+        copy_description: Option<extern "C" fn(*const c_void) -> *const c_void>,
+    }
+
+    type FSEventStreamCallback = extern "C" fn(
+        stream_ref: *const c_void,
+        client_info: *mut c_void,
+        num_events: usize,
+        event_paths: *mut c_void,
+        event_flags: *const u32,
+        event_ids: *const u64,
+    );
+
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn FSEventStreamCreate(
+            allocator: *const c_void,
+            callback: FSEventStreamCallback,
+            context: *mut FSEventStreamContext,
+            paths_to_watch: *const c_void,
+            since_when: u64,
+            latency: f64,
+            flags: u32,
+        ) -> *mut c_void;
+        fn FSEventStreamSetDispatchQueue(stream_ref: *mut c_void, q: *mut c_void);
+        fn FSEventStreamStart(stream_ref: *mut c_void) -> u8;
+        fn FSEventStreamStop(stream_ref: *mut c_void);
+        fn FSEventStreamInvalidate(stream_ref: *mut c_void);
+        fn FSEventStreamRelease(stream_ref: *mut c_void);
+    }
+
+    unsafe extern "C" {
+        fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> *mut c_void;
+        fn dispatch_release(object: *mut c_void);
+    }
+
+    extern "C" fn on_fs_events(
+        _stream: *const c_void,
+        _info: *mut c_void,
+        _num_events: usize,
+        _paths: *mut c_void,
+        _flags: *const u32,
+        _ids: *const u64,
+    ) {
+        // Invoked by macOS fseventsd on our background serial GCD queue with 1.5s coalescing.
+        if let Ok(report) = capture::sync_default(&directory())
+            && (report.events > 0 || report.models_discovered > 0)
+        {
+            notify();
+        }
+    }
+
+    pub struct AgentWatcher {
+        stream: *mut c_void,
+        queue: *mut c_void,
+    }
+
+    impl AgentWatcher {
+        pub fn start() -> Option<Self> {
+            let dirs = capture::watched_directories();
+            let strings: Vec<Retained<NSString>> = dirs
+                .iter()
+                .filter_map(|p| p.to_str())
+                .map(NSString::from_str)
+                .collect();
+            if strings.is_empty() {
+                return None;
+            }
+            let paths = NSArray::from_retained_slice(&strings);
+            let mut ctx = FSEventStreamContext {
+                version: 0,
+                info: std::ptr::null_mut(),
+                retain: None,
+                release: None,
+                copy_description: None,
+            };
+            let label = c"org.curie.TokenRail.fsevents";
+            unsafe {
+                let queue = dispatch_queue_create(label.as_ptr(), std::ptr::null());
+                if queue.is_null() {
+                    return None;
+                }
+                let stream = FSEventStreamCreate(
+                    std::ptr::null(),
+                    on_fs_events,
+                    &mut ctx,
+                    Retained::as_ptr(&paths).cast::<c_void>(),
+                    K_FS_EVENT_STREAM_EVENT_ID_SINCE_NOW,
+                    1.5,
+                    K_FS_EVENT_STREAM_CREATE_FLAG_IGNORE_SELF,
+                );
+                if stream.is_null() {
+                    dispatch_release(queue);
+                    return None;
+                }
+                FSEventStreamSetDispatchQueue(stream, queue);
+                if FSEventStreamStart(stream) == 0 {
+                    FSEventStreamInvalidate(stream);
+                    FSEventStreamRelease(stream);
+                    dispatch_release(queue);
+                    return None;
+                }
+                Some(Self { stream, queue })
+            }
+        }
+    }
+
+    impl Drop for AgentWatcher {
+        fn drop(&mut self) {
+            unsafe {
+                FSEventStreamStop(self.stream);
+                FSEventStreamInvalidate(self.stream);
+                FSEventStreamRelease(self.stream);
+                dispatch_release(self.queue);
+            }
+        }
+    }
+}
+
 const COST_ROW_HEIGHT: f64 = 27.0;
 fn cost_row_y(slot: usize) -> f64 {
     100.0 + slot as f64 * COST_ROW_HEIGHT
@@ -94,6 +225,7 @@ struct Data {
     update: Arc<Mutex<UpdateState>>,
     last_capture: Cell<Option<Instant>>,
     capture_running: Arc<AtomicBool>,
+    watcher: RefCell<Option<fsevents::AgentWatcher>>,
 }
 
 // Borderless panels normally refuse keyboard focus. Only request it for the editor.
@@ -695,6 +827,16 @@ impl Rail {
         });
     }
 
+    fn sync_watcher(&self) {
+        let enabled = self.ivars().state.borrow().db.settings.auto_capture;
+        let mut slot = self.ivars().watcher.borrow_mut();
+        if enabled && slot.is_none() {
+            *slot = fsevents::AgentWatcher::start();
+        } else if !enabled && slot.is_some() {
+            *slot = None;
+        }
+    }
+
     fn trigger_capture_sync(&self) {
         let enabled = self.ivars().state.borrow().db.settings.auto_capture;
         if !enabled {
@@ -800,6 +942,7 @@ impl Rail {
         let data = self.ivars();
         if matches!(a, Action::Quit) {
             self.stop_timer();
+            *data.watcher.borrow_mut() = None;
             NSApplication::sharedApplication(self.mtm()).terminate(None);
             return;
         }
@@ -863,7 +1006,7 @@ impl Rail {
                 match row {
                     0 => prefs.display = [Display::Percent, Display::Money, Display::Tokens][index],
                     1 => {
-                        prefs.source = [Source::Demo, Source::Manual, Source::Live][index];
+                        prefs.source = [Source::Live, Source::Manual][index];
                         s.costs_page = 0;
                     }
                     _ => prefs.period = [Period::Today, Period::Week, Period::Month][index],
@@ -922,6 +1065,7 @@ impl Rail {
         drop(s);
         if close {
             self.reload(true);
+            self.sync_watcher();
             if matches!(a, Action::Save) {
                 self.trigger_capture_sync();
             }
@@ -1039,6 +1183,7 @@ pub fn launch() {
                 );
         }
         rail.reload(true);
+        rail.sync_watcher();
         rail.sync_anim_and_paint();
         rail.trigger_capture_sync();
         window.orderFrontRegardless();

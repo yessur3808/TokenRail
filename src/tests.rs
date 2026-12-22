@@ -1,6 +1,6 @@
 use crate::{
     anim::{Anim, HoverTarget, resting_size},
-    capture::{handle_http_connection, parse_iso_day, sync_roots},
+    capture::{handle_http_connection, parse_iso_day, sync_roots, watched_directories},
     model::*,
     state::*,
     storage,
@@ -14,9 +14,46 @@ use std::{
     path::Path,
 };
 
+fn sample_store(day: i32) -> Store {
+    let mut db = Store::default();
+    for (name, daily, input, output) in [
+        ("GPT-6.3 Astra", 2.77, 24_000, 10_000),
+        ("Claude Sonnet 5.5", 3.33, 74_000, 50_000),
+        ("Decider v1.3", 4.99, 90_000, 50_000),
+    ] {
+        let mut m = Model::new(name.into());
+        m.daily = daily;
+        m.rates = [10., 34., 1., 12.5];
+        m.days.insert(
+            day,
+            Usage {
+                input,
+                output,
+                calls: 1,
+                ..Usage::default()
+            },
+        );
+        db.live.push(m);
+    }
+    db
+}
+
 #[test]
-fn recording_matches_today() {
-    let mut s = State::load(Store::default(), 100);
+fn starts_empty_without_demo_data_and_migrates_legacy_demo_setting() {
+    let fresh = State::load(Store::default(), 100);
+    assert_eq!(fresh.db.settings.source, Source::Live);
+    assert!(fresh.db.settings.auto_capture);
+    assert!(fresh.db.models().is_empty());
+
+    // Legacy v0.1–v0.5 usage.json with `"source":"Demo"` and `"demo_rates"` migrates cleanly to Live.
+    let legacy = r#"{"settings":{"source":"Demo","display":"Percent","period":"Today","usd":false},"demo_rates":[[10,34,1,12.5],[10,34,1,12.5],[10,34,1,12.5]],"manual":[],"live":[]}"#;
+    let decoded: Store = serde_json::from_str(legacy).unwrap();
+    assert_eq!(decoded.settings.source, Source::Live);
+    assert!(decoded.settings.auto_capture);
+    assert!(decoded.live.is_empty());
+
+    // Verify cost accounting on real live models
+    let mut s = State::load(sample_store(100), 100);
     for (i, (pct, spent, left)) in [
         ("21%", "€0.58", "€2.19"),
         ("73%", "€2.44", "€0.89"),
@@ -31,15 +68,15 @@ fn recording_matches_today() {
         assert_eq!(row.left(s.db.settings), left);
     }
     let mut fields: Vec<_> = s.editor(Some(1)).into_iter().map(|(_, v)| v).collect();
-    fields[0] = "4.25".into();
+    fields[2] = "4.25".into();
     s.apply(Some(1), &fields).unwrap();
     let data: Store = serde_json::from_str(&serde_json::to_string(&s.db).unwrap()).unwrap();
-    assert_eq!(State::load(data, 101).db.demo[1].rates[0], 4.25);
+    assert_eq!(State::load(data, 101).db.live[1].rates[0], 4.25);
 }
 
 #[test]
 fn pin_survives_hover_and_exit_until_unpinned() {
-    let mut s = State::load(Store::default(), 80);
+    let mut s = State::load(sample_store(80), 80);
     s.pin = Some(2);
     s.hover = Some(0);
     assert_eq!(s.open(), Some(0));
@@ -233,7 +270,7 @@ fn devin_uses_snapshots_and_excludes_old_dates() {
 
 #[test]
 fn shell_morphs_smoothly_and_settles_to_idle() {
-    let mut s = State::load(Store::default(), 100);
+    let mut s = State::load(sample_store(100), 100);
     let mut a = Anim::at_dot();
     assert!(a.is_idle());
     assert_eq!(a.shell_w.value, 19.0);
@@ -306,7 +343,7 @@ fn shell_morphs_smoothly_and_settles_to_idle() {
 
 #[test]
 fn hover_card_glides_between_slots_and_clears_when_closed() {
-    let mut s = State::load(Store::default(), 100);
+    let mut s = State::load(sample_store(100), 100);
     let mut a = Anim::at_dot();
     s.screen = Screen::Rail;
     a.sync(&s);
@@ -629,8 +666,12 @@ fn local_agent_capture_is_incremental_and_deduplicated() {
     let store_dir = base.join("store");
     let claude_dir = base.join("claude/proj");
     let codex_dir = base.join("codex/2026/12/22");
+    let gemini_dir = base.join("gemini/proj1/chats");
+    let opencode_dir = base.join("opencode/ses_1");
     std::fs::create_dir_all(&claude_dir).unwrap();
     std::fs::create_dir_all(&codex_dir).unwrap();
+    std::fs::create_dir_all(&gemini_dir).unwrap();
+    std::fs::create_dir_all(&opencode_dir).unwrap();
 
     let today_day = storage::today();
     let ts = "2026-12-22T06:00:00.000Z";
@@ -664,28 +705,52 @@ fn local_agent_capture_is_incremental_and_deduplicated() {
     )
     .unwrap();
 
+    // Gemini CLI session JSON
+    let gemini_file = gemini_dir.join("session-001.json");
+    std::fs::write(
+        &gemini_file,
+        r#"{"sessionId":"g1","messages":[{"id":"u1","type":"user"},{"id":"g_m1","timestamp":"2026-12-22T06:00:00.000Z","type":"gemini","model":"gemini-2.5-pro","tokens":{"input":1000,"output":200,"cached":600,"thoughts":80,"tool":20}}]}"#,
+    )
+    .unwrap();
+
+    // OpenCode completed assistant message JSON (plus an in-flight one that must be skipped)
+    std::fs::write(
+        opencode_dir.join("msg_done.json"),
+        r#"{"id":"oc_1","role":"assistant","modelID":"deepseek-reasoner","time":{"created":1797919200000,"completed":1797919205000},"tokens":{"input":300,"output":150,"reasoning":90,"cache":{"read":700,"write":0}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        opencode_dir.join("msg_pending.json"),
+        r#"{"id":"oc_2","role":"assistant","modelID":"deepseek-reasoner","time":{"created":1797919200000},"tokens":{"input":999,"output":1}}"#,
+    )
+    .unwrap();
+
     let first = sync_roots(
         &store_dir,
         Some(&claude_dir),
         Some(&codex_dir),
+        Some(&base.join("gemini")),
+        Some(&base.join("opencode")),
         expected_day,
     )
     .unwrap();
-    assert_eq!(first.events, 2);
-    assert_eq!(first.files_scanned, 2);
+    assert_eq!(first.events, 4);
+    assert_eq!(first.files_scanned, 5);
 
     // Re-running sync with unchanged files imports zero duplicates
     let second = sync_roots(
         &store_dir,
         Some(&claude_dir),
         Some(&codex_dir),
+        Some(&base.join("gemini")),
+        Some(&base.join("opencode")),
         expected_day,
     )
     .unwrap();
     assert_eq!(second.events, 0);
     assert_eq!(second.files_scanned, 0);
 
-    // Appending one new Codex turn imports only the incremental delta
+    // Appending one new Codex turn and updating Gemini session with a 2nd turn imports only the new deltas
     let mut f = std::fs::OpenOptions::new()
         .append(true)
         .open(&codex_file)
@@ -696,16 +761,23 @@ fn local_agent_capture_is_incremental_and_deduplicated() {
     )
     .unwrap();
     drop(f);
+    std::fs::write(
+        &gemini_file,
+        r#"{"sessionId":"g1","messages":[{"id":"g_m1","timestamp":"2026-12-22T06:00:00.000Z","type":"gemini","model":"gemini-2.5-pro","tokens":{"input":1000,"output":200,"cached":600,"thoughts":80,"tool":20}},{"id":"g_m2","timestamp":"2026-12-22T06:06:00.000Z","type":"gemini","model":"gemini-2.5-pro","tokens":{"input":500,"output":100,"cached":200,"thoughts":0,"tool":0}}]}"#,
+    )
+    .unwrap();
 
     let third = sync_roots(
         &store_dir,
         Some(&claude_dir),
         Some(&codex_dir),
+        Some(&base.join("gemini")),
+        Some(&base.join("opencode")),
         expected_day,
     )
     .unwrap();
-    assert_eq!(third.events, 1);
-    assert_eq!(third.tokens, 500);
+    assert_eq!(third.events, 2);
+    assert_eq!(third.tokens, 500 + 600);
 
     let db = storage::read(&store_dir).unwrap();
     let claude = db
@@ -723,6 +795,32 @@ fn local_agent_capture_is_incremental_and_deduplicated() {
 
     let codex = db.live.iter().find(|m| m.name == "gpt-5.4-codex").unwrap();
     let xs = codex.summary(expected_day, Period::Today);
+    assert_eq!(xs.calls, 2);
+    assert_eq!(xs.input, 800);
+    assert_eq!(xs.cached, 400);
+    assert_eq!(xs.output, 300);
+    assert_eq!(xs.reasoning, 50);
+
+    let gemini = db.live.iter().find(|m| m.name == "gemini-2.5-pro").unwrap();
+    let gs = gemini.summary(expected_day, Period::Today);
+    assert_eq!(gs.calls, 2);
+    assert_eq!(gs.input, 720); // (1000-600+20) + (500-200)
+    assert_eq!(gs.cached, 800);
+    assert_eq!(gs.output, 380); // (200+80) + 100
+    assert_eq!(gs.reasoning, 80);
+
+    let opencode = db
+        .live
+        .iter()
+        .find(|m| m.name == "deepseek-reasoner")
+        .unwrap();
+    let os = opencode.summary(expected_day, Period::Today);
+    assert_eq!(os.calls, 1);
+    assert_eq!(os.input, 300);
+    assert_eq!(os.cached, 700);
+    assert_eq!(os.output, 150);
+    assert_eq!(os.reasoning, 90);
+    assert!(!watched_directories().is_empty());
     assert_eq!(xs.calls, 2);
     assert_eq!(xs.input, 800); // (800-300) + (400-100)
     assert_eq!(xs.cached, 400);
