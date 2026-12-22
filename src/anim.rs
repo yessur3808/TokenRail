@@ -3,7 +3,10 @@
 //! Runs strictly on-demand: once all springs converge within epsilon, `is_idle()`
 //! returns `true` and the AppKit layer invalidates its timer so idle CPU is 0.0%.
 
-use crate::state::{PER_PAGE, Screen, State};
+use crate::{
+    model::MAX_RAIL,
+    state::{COSTS_PER_PAGE, Screen, State},
+};
 use std::f64::consts::TAU;
 
 #[derive(Clone, Copy, Debug)]
@@ -82,19 +85,56 @@ pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-/// Height of the full rail window (including top/bottom margins and gear button).
+/// Compact larger sets and leave room for the verbose card on a single ring.
+pub fn rail_slot_pitch(s: &State) -> f64 {
+    match s.rail_visible().count() {
+        1 if s.db.settings.verbose => card_dimensions(true).1,
+        0..=4 => 88.0,
+        _ => 68.0,
+    }
+}
+
+/// Resting hover card `(width, height)` for standard vs verbose mode.
+pub fn card_dimensions(verbose: bool) -> (f64, f64) {
+    if verbose {
+        (238.0, 132.0)
+    } else {
+        (186.0, 88.0)
+    }
+}
+
+/// Active slots area height inside the rail pill (always even, at least `card_h`).
+pub fn rail_slots_height(s: &State) -> f64 {
+    let pitch = rail_slot_pitch(s);
+    s.rail_visible().count().max(1) as f64 * pitch
+}
+
+/// Height of the full rail window (including top/bottom margins and gear button; always even).
 pub fn rail_total_height(s: &State) -> f64 {
-    110.0 + s.visible().len().max(1) as f64 * 88.0 + if s.pages() > 1 { 26.0 } else { 0.0 }
+    110.0 + rail_slots_height(s)
+}
+
+/// Vertical offset from `rail_top` for the hover card aligned to `slot`, clamped cleanly inside the rail.
+pub fn card_target_y(s: &State, slot: usize) -> f64 {
+    let pitch = rail_slot_pitch(s);
+    let (_, card_h) = card_dimensions(s.db.settings.verbose);
+    let slots_h = rail_slots_height(s);
+    let slot_center = slot as f64 * pitch + pitch * 0.5;
+    let max_y = (slots_h - card_h).max(0.0);
+    (slot_center - card_h * 0.5).clamp(0.0, max_y)
 }
 
 /// Resting tight window size for a given state (always even height).
 pub fn resting_size(s: &State) -> (f64, f64) {
     match s.screen {
         Screen::Dot => (19.0, 104.0),
-        Screen::Rail => (
-            if s.open().is_some() { 254.0 } else { 68.0 },
-            rail_total_height(s),
-        ),
+        Screen::Rail => {
+            let (cw, _) = card_dimensions(s.db.settings.verbose);
+            (
+                if s.open().is_some() { 68.0 + cw } else { 68.0 },
+                rail_total_height(s),
+            )
+        }
         Screen::Sidebar | Screen::Costs | Screen::Edit(_) => (360.0, 544.0),
     }
 }
@@ -112,6 +152,7 @@ pub enum HoverTarget {
     Save,
     Currency,
     AutoCapture,
+    Verbose,
     Update,
     CostRow(usize),
 }
@@ -136,7 +177,7 @@ pub struct Anim {
 
     // Hover / pin detail card in Rail mode
     pub card_open: Spring,   // 0..1 horizontal extension
-    pub card_slot_y: Spring, // offset from rail_top (0, 88, 176)
+    pub card_slot_y: Spring, // offset from rail_top
     pub card_swap: Spring,   // 0..1 text crossfade while gliding between models
     pub card_curr: Option<usize>,
     pub card_prev: Option<usize>,
@@ -152,16 +193,17 @@ pub struct Anim {
     pub seg_pos: [Spring; 3],
     pub detail_t: Spring,
     pub auto_capture_t: Spring,
+    pub verbose_t: Spring,
 
-    // Rail & Costs page transition
+    // Costs page transition
     pub page_swap: Spring,
     pub page_dir: f64,
-    last_page: usize,
+    last_costs_page: usize,
 
-    // Per-slot ring progress, hover & pin emphasis
-    pub ring_frac: [Spring; PER_PAGE],
-    pub slot_hover: [Spring; PER_PAGE],
-    pub pin_active: [Spring; PER_PAGE],
+    // Per-slot ring progress, hover & pin emphasis (up to MAX_RAIL = 8 visible models)
+    pub ring_frac: [Spring; MAX_RAIL],
+    pub slot_hover: [Spring; MAX_RAIL],
+    pub pin_active: [Spring; MAX_RAIL],
 
     // Interactive micro-hovers
     pub gear_hover: Spring,
@@ -169,8 +211,10 @@ pub struct Anim {
     pub save_hover: Spring,
     pub currency_hover: Spring,
     pub capture_hover: Spring,
+    pub verbose_hover: Spring,
     pub update_hover: Spring,
-    pub cost_row_hover: [Spring; PER_PAGE],
+    pub row_enabled: [Spring; COSTS_PER_PAGE],
+    pub cost_row_hover: [Spring; COSTS_PER_PAGE],
     pub hover_target: HoverTarget,
 
     // Track screen changes to detect transitions
@@ -217,35 +261,22 @@ impl Anim {
             ],
             detail_t: Spring::new(0.0, 0.36, 0.94, 0.0012),
             auto_capture_t: Spring::new(0.0, 0.30, 0.92, 0.0015),
+            verbose_t: Spring::new(0.0, 0.30, 0.92, 0.0015),
             page_swap: Spring::new(1.0, 0.32, 1.0, 0.0012),
             page_dir: 1.0,
-            last_page: 0,
-            ring_frac: [
-                Spring::new(0.0, 0.52, 0.94, 0.001),
-                Spring::new(0.0, 0.52, 0.94, 0.001),
-                Spring::new(0.0, 0.52, 0.94, 0.001),
-            ],
-            slot_hover: [
-                Spring::new(0.0, 0.26, 1.0, 0.0015),
-                Spring::new(0.0, 0.26, 1.0, 0.0015),
-                Spring::new(0.0, 0.26, 1.0, 0.0015),
-            ],
-            pin_active: [
-                Spring::new(0.0, 0.30, 0.94, 0.0015),
-                Spring::new(0.0, 0.30, 0.94, 0.0015),
-                Spring::new(0.0, 0.30, 0.94, 0.0015),
-            ],
+            last_costs_page: 0,
+            ring_frac: [Spring::new(0.0, 0.52, 0.94, 0.001); MAX_RAIL],
+            slot_hover: [Spring::new(0.0, 0.26, 1.0, 0.0015); MAX_RAIL],
+            pin_active: [Spring::new(0.0, 0.30, 0.94, 0.0015); MAX_RAIL],
             gear_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             close_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             save_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             currency_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             capture_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
+            verbose_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             update_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
-            cost_row_hover: [
-                Spring::new(0.0, 0.24, 1.0, 0.0015),
-                Spring::new(0.0, 0.24, 1.0, 0.0015),
-                Spring::new(0.0, 0.24, 1.0, 0.0015),
-            ],
+            row_enabled: [Spring::new(0.0, 0.30, 0.92, 0.0015); COSTS_PER_PAGE],
+            cost_row_hover: [Spring::new(0.0, 0.24, 1.0, 0.0015); COSTS_PER_PAGE],
             hover_target: HoverTarget::None,
             last_screen: Screen::Dot,
         }
@@ -291,6 +322,15 @@ impl Anim {
         );
         self.capture_hover.set_target(
             if target == HoverTarget::AutoCapture {
+                1.0
+            } else {
+                0.0
+            },
+            0.24,
+            1.0,
+        );
+        self.verbose_hover.set_target(
+            if target == HoverTarget::Verbose {
                 1.0
             } else {
                 0.0
@@ -363,7 +403,7 @@ impl Anim {
             .set_target(tgvis, if tgvis > 0.5 { 0.40 } else { 0.26 }, 0.96);
         self.gear_rot.set_target(tgrot, 0.48, 0.92);
 
-        // 2. Mode content alphas (soft fade out before shell shrinks, silky bloom in on arrival)
+        // 2. Mode content alphas
         let in_dot = screen == Screen::Dot;
         let in_rail = screen == Screen::Rail;
         let in_settings = is_settings(screen);
@@ -385,19 +425,18 @@ impl Anim {
         );
 
         // 3. Hover / pin card in Rail mode
+        let mut rail_vis = s.rail_visible();
         let desired_card = if in_rail { s.open() } else { None };
         match desired_card {
             Some(idx) => {
-                let slot = idx.saturating_sub(s.page * PER_PAGE) as f64;
-                let target_y = slot * 88.0;
+                let slot = s.rail_visible().position(|m| m == idx).unwrap_or(0);
+                let target_y = card_target_y(s, slot);
                 if self.card_open.value < 0.04 {
-                    // Card was closed: jump straight to slot Y before sliding horizontally out.
                     self.card_slot_y.snap(target_y);
                     self.card_curr = Some(idx);
                     self.card_prev = None;
                     self.card_swap.snap(1.0);
                 } else if self.card_curr != Some(idx) {
-                    // Card already extended: smoothly glide vertically & crossfade text.
                     self.card_slide_dir = if target_y >= self.card_slot_y.value {
                         1.0
                     } else {
@@ -417,7 +456,7 @@ impl Anim {
             }
         }
 
-        // 4. Settings internal screen / tab / segment / disclosure transitions
+        // 4. Settings internal screen / tab / segment / toggle transitions
         let prefs = s.db.settings;
         let seg_targets = [
             prefs.display as usize as f64,
@@ -426,7 +465,6 @@ impl Anim {
         ];
         if in_settings {
             if !is_settings(prev_screen) && self.settings_alpha.value < 0.08 {
-                // Freshly opening Settings: snap internal state so segments/tabs don't drift on entry.
                 self.settings_curr = screen;
                 self.settings_prev = None;
                 self.settings_swap.snap(1.0);
@@ -444,6 +482,7 @@ impl Anim {
                 self.detail_t.snap(if s.detail { 1.0 } else { 0.0 });
                 self.auto_capture_t
                     .snap(if prefs.auto_capture { 1.0 } else { 0.0 });
+                self.verbose_t.snap(if prefs.verbose { 1.0 } else { 0.0 });
             } else {
                 if self.settings_curr != screen {
                     let rank = |sc: Screen| match sc {
@@ -489,24 +528,41 @@ impl Anim {
                     0.30,
                     0.92,
                 );
+                self.verbose_t
+                    .set_target(if prefs.verbose { 1.0 } else { 0.0 }, 0.30, 0.92);
             }
         }
 
-        // 5. Paging transition
-        if s.page != self.last_page {
-            self.page_dir = if s.page > self.last_page { 1.0 } else { -1.0 };
-            self.last_page = s.page;
+        // Animate a selection in place, but never slide a previous model's
+        // switch into the new one when moving between pages.
+        if screen == Screen::Costs {
+            for (slot, i) in s.visible().enumerate() {
+                let value = if s.db.models()[i].hidden { 0.0 } else { 1.0 };
+                if prev_screen != screen || self.last_costs_page != s.costs_page {
+                    self.row_enabled[slot].snap(value);
+                } else {
+                    self.row_enabled[slot].set_target(value, 0.30, 0.92);
+                }
+            }
+        }
+
+        // 5. Token costs page transition
+        if s.costs_page != self.last_costs_page {
+            self.page_dir = if s.costs_page > self.last_costs_page {
+                1.0
+            } else {
+                -1.0
+            };
+            self.last_costs_page = s.costs_page;
             self.page_swap.snap(0.0);
             self.page_swap.set_target(1.0, 0.32, 1.0);
         }
 
-        // 6. Per-slot ring progress, hover & pin targets
+        // 6. Per-slot ring progress, hover & pin targets (up to MAX_RAIL = 8)
         let models = s.db.models();
-        let vis = s.visible();
         let active_open = if in_rail { s.open() } else { None };
-        for slot in 0..PER_PAGE {
-            let idx = vis.start + slot;
-            if idx < vis.end {
+        for slot in 0..MAX_RAIL {
+            if let Some(idx) = rail_vis.next() {
                 let frac = models[idx]
                     .summary(s.day, prefs.period)
                     .fraction()
@@ -555,18 +611,22 @@ impl Anim {
         }
         active |= self.detail_t.step(dt);
         active |= self.auto_capture_t.step(dt);
+        active |= self.verbose_t.step(dt);
         active |= self.page_swap.step(dt);
-        for i in 0..PER_PAGE {
+        for i in 0..MAX_RAIL {
             active |= self.ring_frac[i].step(dt);
             active |= self.slot_hover[i].step(dt);
             active |= self.pin_active[i].step(dt);
-            active |= self.cost_row_hover[i].step(dt);
+        }
+        for row in self.cost_row_hover.iter_mut().chain(&mut self.row_enabled) {
+            active |= row.step(dt);
         }
         active |= self.gear_hover.step(dt);
         active |= self.close_hover.step(dt);
         active |= self.save_hover.step(dt);
         active |= self.currency_hover.step(dt);
         active |= self.capture_hover.step(dt);
+        active |= self.verbose_hover.step(dt);
         active |= self.update_hover.step(dt);
 
         if self.card_open.is_settled() && self.card_open.value <= 0.001 {
@@ -604,16 +664,19 @@ impl Anim {
             && self.seg_pos.iter().all(Spring::is_settled)
             && self.detail_t.is_settled()
             && self.auto_capture_t.is_settled()
+            && self.verbose_t.is_settled()
             && self.page_swap.is_settled()
             && self.ring_frac.iter().all(Spring::is_settled)
             && self.slot_hover.iter().all(Spring::is_settled)
             && self.pin_active.iter().all(Spring::is_settled)
             && self.cost_row_hover.iter().all(Spring::is_settled)
+            && self.row_enabled.iter().all(Spring::is_settled)
             && self.gear_hover.is_settled()
             && self.close_hover.is_settled()
             && self.save_hover.is_settled()
             && self.currency_hover.is_settled()
             && self.capture_hover.is_settled()
+            && self.verbose_hover.is_settled()
             && self.update_hover.is_settled()
     }
 
@@ -644,10 +707,11 @@ impl Anim {
         if self.is_idle() {
             return (rw, rh);
         }
+        let (card_w_full, _) = card_dimensions(s.db.settings.verbose);
         let max_shell_w = self.shell_w.value.max(self.shell_w.target);
         let max_card_open = self.card_open.value.max(self.card_open.target);
         let max_card_w = if max_card_open > 0.002 {
-            68.0 + 186.0 * max_card_open.clamp(0.0, 1.0)
+            68.0 + card_w_full * max_card_open.clamp(0.0, 1.0)
         } else {
             0.0
         };

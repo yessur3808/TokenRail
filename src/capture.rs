@@ -32,6 +32,7 @@ pub struct SyncReport {
     pub events: usize,
     pub tokens: u64,
     pub files_scanned: usize,
+    pub models_discovered: usize,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -374,6 +375,81 @@ fn parse_codex_batch(
     out
 }
 
+// Inspect directory entries only. Never load model weights or start a local server.
+fn entries(root: &Path, directories: bool) -> impl Iterator<Item = fs::DirEntry> {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(move |e| {
+            e.file_type()
+                .is_ok_and(|t| if directories { t.is_dir() } else { t.is_file() })
+        })
+}
+
+pub fn discover_ollama_models(manifests_root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for namespace in entries(&manifests_root.join("registry.ollama.ai"), true) {
+        let ns = namespace.file_name();
+        let Some(ns) = ns.to_str() else { continue };
+        for model in entries(&namespace.path(), true) {
+            let name = model.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let id = if ns == "library" {
+                name.to_owned()
+            } else {
+                format!("{ns}/{name}")
+            };
+            for file in entries(&model.path(), false) {
+                let tag = file.file_name();
+                let Some(tag) = tag.to_str() else { continue };
+                found.push(if tag == "latest" {
+                    id.clone()
+                } else {
+                    format!("{id}:{tag}")
+                });
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+pub fn discover_lmstudio_models(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for publisher in entries(root, true) {
+        for repo in entries(&publisher.path(), true) {
+            if entries(&repo.path(), false).any(|file| {
+                let name = file.file_name().to_string_lossy().to_ascii_lowercase();
+                name.ends_with(".gguf") || name.ends_with(".safetensors")
+            }) && let Ok(id) = repo.path().strip_prefix(root)
+                && let Some(id) = id.to_str()
+            {
+                found.push(id.to_owned());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn default_local_models() -> Vec<String> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let ollama = std::env::var_os("OLLAMA_MODELS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".ollama/models"));
+    let mut out = discover_ollama_models(&ollama.join("manifests"));
+    out.extend(discover_lmstudio_models(&home.join(".lmstudio/models")));
+    out.extend(discover_lmstudio_models(
+        &home.join(".cache/lm-studio/models"),
+    ));
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Syncs new usage deltas from the given agent roots into `store_dir/usage.json`.
 #[cfg(test)]
 pub fn sync_roots(
@@ -389,17 +465,19 @@ pub fn sync_roots(
     if let Some(p) = codex_root {
         roots.push((AgentKind::CodexCli, p.to_path_buf()));
     }
-    sync_with_roots(store_dir, &roots, now_day)
+    sync_with_roots(store_dir, &roots, &[], now_day)
 }
 
 pub fn sync_default(store_dir: &Path) -> Result<SyncReport, String> {
     let roots = default_agent_roots();
-    sync_with_roots(store_dir, &roots, today())
+    let discovered = default_local_models();
+    sync_with_roots(store_dir, &roots, &discovered, today())
 }
 
 fn sync_with_roots(
     store_dir: &Path,
     roots: &[(AgentKind, PathBuf)],
+    discovered_models: &[String],
     now_day: i32,
 ) -> Result<SyncReport, String> {
     let now_secs = SystemTime::now()
@@ -456,13 +534,30 @@ fn sync_with_roots(
         cursor_dirty = true;
     }
 
-    if !pending.is_empty() {
-        storage::update(store_dir, |db: &mut Store| {
-            for (day, model, delta) in &pending {
-                db.record_on(now_day, *day, model.clone(), *delta)?;
-            }
-            Ok(())
-        })?;
+    if !pending.is_empty() || !discovered_models.is_empty() {
+        let mut newly_added = 0usize;
+        let needs_update = if pending.is_empty() {
+            let existing = storage::read(store_dir)?;
+            discovered_models
+                .iter()
+                .any(|name| existing.can_discover(name))
+        } else {
+            true
+        };
+        if needs_update {
+            storage::update(store_dir, |db: &mut Store| {
+                for (day, model, delta) in &pending {
+                    db.record_on(now_day, *day, model.clone(), *delta)?;
+                }
+                for name in discovered_models {
+                    if db.ensure_discovered(name.clone()) {
+                        newly_added += 1;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        report.models_discovered = newly_added;
     }
     if cursor_dirty {
         fs::create_dir_all(store_dir).map_err(|e| e.to_string())?;
@@ -547,7 +642,7 @@ pub fn handle_http_connection(stream: &mut TcpStream, store_dir: &Path) -> bool 
                     return false;
                 }
             };
-            let (name, delta) = match usage::parse(&data, alias.as_deref()) {
+            let (mut name, delta) = match usage::parse(&data, alias.as_deref()) {
                 Ok(v) => v,
                 Err(e) => {
                     write_http_json(stream, 400, &json!({"error": e}));
@@ -555,7 +650,14 @@ pub fn handle_http_connection(stream: &mut TcpStream, store_dir: &Path) -> bool 
                 }
             };
             let tokens = delta.tokens();
-            match storage::update(store_dir, |s| s.record(today(), name.clone(), delta)) {
+            match storage::update(store_dir, |s| {
+                if alias.is_none()
+                    && (data.get("eval_count").is_some() || data.get("prompt_eval_count").is_some())
+                {
+                    s.match_ollama(&mut name);
+                }
+                s.record(today(), name.clone(), delta)
+            }) {
                 Ok(_) => {
                     write_http_json(
                         stream,

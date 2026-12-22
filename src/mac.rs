@@ -51,6 +51,11 @@ fn notify_update() {
     });
 }
 
+const COST_ROW_HEIGHT: f64 = 27.0;
+fn cost_row_y(slot: usize) -> f64 {
+    100.0 + slot as f64 * COST_ROW_HEIGHT
+}
+
 fn anchored_frame(screen_frame: NSRect, w: f64, h: f64) -> NSRect {
     let right = screen_frame.origin.x + screen_frame.size.width;
     let cy = (screen_frame.origin.y + screen_frame.size.height * 0.5).round();
@@ -68,6 +73,8 @@ enum Action {
     Save,
     Currency,
     AutoCapture,
+    Verbose,
+    ToggleModel(usize),
     Update,
     Detail,
     Select(usize, usize),
@@ -299,9 +306,10 @@ impl Rail {
         }
         if s.open().is_some() {
             let a = self.ivars().anim.borrow();
+            let (cw, ch) = anim::card_dimensions(s.db.settings.verbose);
             let y0 = rail_top + a.card_slot_y.value.min(a.card_slot_y.target) - 6.0;
-            let y1 = rail_top + a.card_slot_y.value.max(a.card_slot_y.target) + 94.0;
-            if p.x >= canvas_w - 254.0 && p.x < canvas_w - 68.0 && p.y >= y0 && p.y <= y1 {
+            let y1 = rail_top + a.card_slot_y.value.max(a.card_slot_y.target) + ch + 6.0;
+            if p.x >= canvas_w - 68.0 - cw && p.x < canvas_w - 68.0 && p.y >= y0 && p.y <= y1 {
                 return true;
             }
         }
@@ -339,8 +347,10 @@ impl Rail {
                 }
                 Screen::Rail => {
                     let rh = anim::rail_total_height(&s);
+                    let pitch = anim::rail_slot_pitch(&s);
+                    let (cw, ch) = anim::card_dimensions(s.db.settings.verbose);
                     let rail_top = center_y - rh * 0.5 + 24.0;
-                    let slots_h = s.visible().len() as f64 * 88.0;
+                    let slots_h = anim::rail_slots_height(&s);
                     let rail_bottom = center_y + rh * 0.5 - 80.0;
                     let gear_cx = canvas_w - 34.0;
                     let gear_cy = center_y + rh * 0.5 - 39.0;
@@ -351,13 +361,14 @@ impl Rail {
                         && p.y >= rail_top
                         && p.y < rail_top + slots_h
                     {
-                        let slot = ((p.y - rail_top) / 88.0) as usize;
-                        (Some(s.page * PER_PAGE + slot), true)
+                        let slot = ((p.y - rail_top) / pitch) as usize;
+                        (s.rail_visible().nth(slot), true)
                     } else if s.open().is_some()
-                        && p.x >= canvas_w - 254.0
+                        && p.x >= canvas_w - 68.0 - cw
                         && p.x < canvas_w - 68.0
                         && p.y >= rail_top + a.card_slot_y.value.min(a.card_slot_y.target) - 6.0
-                        && p.y <= rail_top + a.card_slot_y.value.max(a.card_slot_y.target) + 94.0
+                        && p.y
+                            <= rail_top + a.card_slot_y.value.max(a.card_slot_y.target) + ch + 6.0
                     {
                         (s.hover, true)
                     } else if over_gear
@@ -397,9 +408,14 @@ impl Rail {
                         new_hover_target = HoverTarget::Save;
                     } else if s.screen == Screen::Sidebar
                         && (14.0..=346.0).contains(&lx)
-                        && (285.0..=317.0).contains(&ly)
+                        && (270.0..=298.0).contains(&ly)
                     {
                         new_hover_target = HoverTarget::AutoCapture;
+                    } else if s.screen == Screen::Sidebar
+                        && (14.0..=346.0).contains(&lx)
+                        && (300.0..=328.0).contains(&ly)
+                    {
+                        new_hover_target = HoverTarget::Verbose;
                     } else if s.screen == Screen::Sidebar
                         && (14.0..=214.0).contains(&lx)
                         && (341.0..=374.0).contains(&ly)
@@ -412,8 +428,8 @@ impl Rail {
                         new_hover_target = HoverTarget::Update;
                     } else if s.screen == Screen::Costs && (12.0..=348.0).contains(&lx) {
                         for slot in 0..s.visible().len() {
-                            let ry = 118.0 + slot as f64 * 37.0;
-                            if (ly - ry).abs() <= 18.0 {
+                            let ry = cost_row_y(slot);
+                            if (ly - ry).abs() <= COST_ROW_HEIGHT / 2.0 {
                                 new_hover_target = HoverTarget::CostRow(slot);
                                 break;
                             }
@@ -442,7 +458,7 @@ impl Rail {
         if state_changed {
             self.sync_anim_and_paint();
             if expanded_from_dot {
-                self.trigger_capture_sync(false);
+                self.trigger_capture_sync();
             }
         } else if hover_changed {
             self.start_or_stop_timer();
@@ -679,14 +695,13 @@ impl Rail {
         });
     }
 
-    fn trigger_capture_sync(&self, force: bool) {
+    fn trigger_capture_sync(&self) {
         let enabled = self.ivars().state.borrow().db.settings.auto_capture;
-        if !force && !enabled {
+        if !enabled {
             return;
         }
         let now = Instant::now();
-        if !force
-            && let Some(prev) = self.ivars().last_capture.get()
+        if let Some(prev) = self.ivars().last_capture.get()
             && now.duration_since(prev) < Duration::from_secs(5)
         {
             return;
@@ -703,7 +718,7 @@ impl Rail {
             let result = capture::sync_default(&directory());
             flag.store(false, Ordering::Release);
             if let Ok(report) = result
-                && report.events > 0
+                && (report.events > 0 || report.models_discovered > 0)
             {
                 notify();
             }
@@ -717,11 +732,8 @@ impl Rail {
                 let mut fresh = State::load(db, today());
                 if !close {
                     fresh.screen = s.screen;
-                    fresh.page = s.page.min(fresh.pages() - 1);
                     fresh.hover = s.hover;
                     fresh.pin = s.pin;
-                } else {
-                    fresh.page = s.page.min(fresh.pages() - 1)
                 }
                 *s = fresh;
             }
@@ -814,17 +826,18 @@ impl Rail {
             }
             Action::AutoCapture => {
                 s.db.settings.auto_capture = !s.db.settings.auto_capture;
-                if s.db.settings.auto_capture && s.db.settings.source == Source::Demo {
+                if s.db.settings.auto_capture && s.db.settings.source != Source::Live {
                     s.db.settings.source = Source::Live;
-                    s.page = 0;
+                    s.costs_page = 0;
                 }
-                let enabled = s.db.settings.auto_capture;
-                drop(s);
-                self.sync_anim_and_paint();
-                if enabled {
-                    self.trigger_capture_sync(true);
+            }
+            Action::Verbose => {
+                s.db.settings.verbose = !s.db.settings.verbose;
+            }
+            Action::ToggleModel(i) => {
+                if let Err(e) = s.toggle_rail_visibility(i) {
+                    s.error = e;
                 }
-                return;
             }
             Action::Update => {
                 drop(s);
@@ -851,7 +864,7 @@ impl Rail {
                     0 => prefs.display = [Display::Percent, Display::Money, Display::Tokens][index],
                     1 => {
                         prefs.source = [Source::Demo, Source::Manual, Source::Live][index];
-                        s.page = 0
+                        s.costs_page = 0;
                     }
                     _ => prefs.period = [Period::Today, Period::Week, Period::Month][index],
                 }
@@ -863,7 +876,7 @@ impl Rail {
                         if s.db.settings.source == Source::Live {
                             s.removals.push(model.name)
                         }
-                        s.page = s.page.min(s.pages() - 1);
+                        s.costs_page = s.costs_page.min(s.costs_pages() - 1);
                         s.confirm = false;
                         s.screen = Screen::Costs;
                     } else {
@@ -909,12 +922,15 @@ impl Rail {
         drop(s);
         if close {
             self.reload(true);
+            if matches!(a, Action::Save) {
+                self.trigger_capture_sync();
+            }
             self.delay_hide(0.70);
         }
         self.sync_anim_and_paint();
         if entered_settings {
             self.trigger_update_check(false);
-            self.trigger_capture_sync(false);
+            self.trigger_capture_sync();
         }
         if rebuild {
             self.fields()
@@ -1024,7 +1040,7 @@ pub fn launch() {
         }
         rail.reload(true);
         rail.sync_anim_and_paint();
-        rail.trigger_capture_sync(false);
+        rail.trigger_capture_sync();
         window.orderFrontRegardless();
         rail.delay_hide(3.0);
         (app, window)

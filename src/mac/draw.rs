@@ -555,9 +555,9 @@ impl Canvas<'_> {
         let rail_top = center_y - rh * 0.5 + 24.0;
         let rail_bottom = rail_top + (rh - 104.0);
 
-        let card_w = (186.0 * card_open).max(1.0);
+        let (width, card_h) = anim::card_dimensions(s.db.settings.verbose);
+        let card_w = (width * card_open).max(1.0);
         let card_y = rail_top + a.card_slot_y.value;
-        let card_h = 88.0;
 
         let space_above = (card_y - rail_top).max(0.0);
         let space_below = (rail_bottom - (card_y + card_h)).max(0.0);
@@ -658,19 +658,23 @@ impl Canvas<'_> {
         let prefs = s.db.settings;
         let summary = m.summary(s.day, prefs.period);
         let c = provider(&m.name).1;
-        let slot = idx.saturating_sub(s.page * PER_PAGE);
-        let pin_t = if slot < PER_PAGE {
-            a.pin_active[slot].value.clamp(0.0, 1.0)
-        } else if s.pin == Some(idx) {
-            1.0
-        } else {
-            0.0
-        };
-
-        left_a(&m.name, ox + 18.0, y + 17.0, 12.0, WHITE, alpha, 134.0);
-        pin(ox + 168.0, y + 17.0, pin_t, c, alpha);
+        let (width, _) = anim::card_dimensions(prefs.verbose);
+        let pin_t = s
+            .rail_visible()
+            .position(|i| i == idx)
+            .map_or(0.0, |slot| a.pin_active[slot].value.clamp(0.0, 1.0));
+        left_a(
+            &m.name,
+            ox + 18.0,
+            y + 17.0,
+            12.0,
+            WHITE,
+            alpha,
+            width - 52.0,
+        );
+        pin(ox + width - 18.0, y + 17.0, pin_t, c, alpha);
         if interactive {
-            self.hit(rect(ox + 147.0, y, 39.0, 38.0), Action::Pin(idx));
+            self.hit(rect(ox + width - 39.0, y, 39.0, 38.0), Action::Pin(idx));
         }
 
         let token = (prefs.display == Display::Tokens || summary.budget == 0.0)
@@ -699,8 +703,9 @@ impl Canvas<'_> {
         .iter()
         .enumerate()
         {
-            let col = ox + 18.0 + j as f64 * 85.0;
-            left_a(value, col, y + 41.0, 17.0, WHITE, alpha, 83.0);
+            let step = (width - 16.0) * 0.5;
+            let col = ox + 18.0 + j as f64 * step;
+            left_a(value, col, y + 41.0, 17.0, WHITE, alpha, step - 2.0);
             left_a(desc, col, y + 59.0, 10.5, DIM, alpha, 80.0);
         }
 
@@ -714,7 +719,41 @@ impl Canvas<'_> {
             } else {
                 MUTE
             };
-            left_a(&caption, ox + 18.0, y + 76.0, 9.5, cap_col, alpha, 158.0);
+            left_a(
+                &caption,
+                ox + 18.0,
+                y + 76.0,
+                9.5,
+                cap_col,
+                alpha,
+                width - 28.0,
+            );
+        }
+        if prefs.verbose {
+            let split = format!(
+                "In {}  ·  Out {}  ·  Cache {}",
+                compact(summary.input),
+                compact(summary.output),
+                compact(summary.cached)
+            );
+            left_a(
+                &split,
+                ox + 18.0,
+                y + 96.0,
+                10.5,
+                WHITE,
+                alpha,
+                width - 28.0,
+            );
+            sparkline_bars(ox + 18.0, y + 121.0, m.sparkline(s.day), c, alpha);
+            let mut trend = String::from("7 days");
+            if summary.calls > 0 {
+                trend.push_str(&format!("  ·  {} calls", compact(summary.calls)));
+            }
+            if summary.reasoning > 0 {
+                trend.push_str(&format!("  ·  {} think", compact(summary.reasoning)));
+            }
+            left_a(&trend, ox + 46.0, y + 115.0, 10.0, DIM, alpha, width - 54.0);
         }
     }
 
@@ -725,11 +764,8 @@ impl Canvas<'_> {
         let x = right - 34.0 + (1.0 - alpha) * 8.0;
         let interactive = s.screen == Screen::Rail;
 
-        let page_t = a.page_swap.value.clamp(0.0, 1.0);
-        let page_alpha = alpha * smoothstep(0.0, 1.0, page_t);
-        let page_dy = a.page_dir * 8.0 * (1.0 - page_t);
-
-        if s.visible().is_empty() {
+        let pitch = anim::rail_slot_pitch(s);
+        if s.rail_visible().next().is_none() {
             mid_a("+", x, rail_top + 35.0, 24.0, WHITE, alpha, 42.0);
             mid_a("Model", x, rail_top + 63.0, 11.0, DIM, alpha, 58.0);
             if interactive {
@@ -737,17 +773,17 @@ impl Canvas<'_> {
             }
         }
 
-        for (slot, i) in s.visible().enumerate() {
+        for (slot, i) in s.rail_visible().enumerate() {
             let m = &s.db.models()[i];
             let summary = m.summary(s.day, prefs.period);
-            let y = rail_top + slot as f64 * 88.0 + page_dy;
+            let y = rail_top + slot as f64 * pitch;
+            let ring_y = y + pitch * 0.5 - 11.0;
             let c = provider(&m.name).1;
             let frac = a.ring_frac[slot].value;
             let hov = a.slot_hover[slot].value.clamp(0.0, 1.0);
 
-            ring(x, y + 33.0, frac, c, page_alpha, hov);
-            self.icons
-                .draw(&m.name, x, y + 33.0, 19.0 + hov * 0.8, page_alpha);
+            ring(x, ring_y, frac, c, alpha, hov);
+            self.icons.draw(&m.name, x, ring_y, 19.0 + hov * 0.8, alpha);
             let label = match prefs.display {
                 Display::Percent => summary.percent(),
                 Display::Money => format!("{} · {}", prefs.money(summary.spent), summary.percent()),
@@ -756,26 +792,19 @@ impl Canvas<'_> {
             mid_a(
                 &label,
                 x,
-                y + 65.0,
+                ring_y + 32.0,
                 if prefs.display == Display::Money {
                     9.0
                 } else {
                     13.0
                 },
                 WHITE,
-                page_alpha,
+                alpha,
                 66.0,
             );
             if interactive {
-                self.hit(
-                    rect(right - 68.0, rail_top + slot as f64 * 88.0, 68.0, 88.0),
-                    Action::Pin(i),
-                );
+                self.hit(rect(right - 68.0, y, 68.0, pitch), Action::Pin(i));
             }
-        }
-
-        if s.pages() > 1 {
-            self.pager(s, x, center_y + rh * 0.5 - 97.0, 56.0, alpha, interactive)
         }
     }
 
@@ -783,7 +812,7 @@ impl Canvas<'_> {
         mid_a("‹", x - width / 2.0 + 6.0, y, 18.0, DIM, alpha, 12.0);
         mid_a("›", x + width / 2.0 - 6.0, y, 18.0, DIM, alpha, 12.0);
         mid_a(
-            &format!("{}/{}", s.page + 1, s.pages()),
+            &format!("{}/{}", s.costs_page + 1, s.costs_pages()),
             x,
             y,
             10.0,
@@ -1019,7 +1048,7 @@ impl Canvas<'_> {
                 self.segment(
                     ox,
                     oy,
-                    84.0,
+                    79.0,
                     "Show on the rings",
                     &["Percent", &money_seg, "Tokens"],
                     a.seg_pos[0].value,
@@ -1030,7 +1059,7 @@ impl Canvas<'_> {
                 self.segment(
                     ox,
                     oy,
-                    152.0,
+                    143.0,
                     "Usage data",
                     &["Demo", "Manual", "Live feed"],
                     a.seg_pos[1].value,
@@ -1041,7 +1070,7 @@ impl Canvas<'_> {
                 self.segment(
                     ox,
                     oy,
-                    220.0,
+                    207.0,
                     "Period",
                     &["Today", "Last 7 days", "Last 30 days"],
                     a.seg_pos[2].value,
@@ -1050,51 +1079,35 @@ impl Canvas<'_> {
                     interactive,
                 );
 
-                // Opt-in zero-polling local agent log capture toggle (Claude Code + Codex CLI)
-                let cap_hov = a.capture_hover.value.clamp(0.0, 1.0);
-                if cap_hov > 0.01 {
-                    rounded_a(
-                        rect(ox + 14.0, oy + 286.0, 332.0, 30.0),
-                        9.0,
-                        0x17191d,
-                        alpha * cap_hov,
-                    );
-                }
-                left_a(
-                    "Auto-capture",
-                    ox + 20.0,
-                    oy + 301.0,
-                    12.0,
-                    WHITE,
-                    alpha,
-                    95.0,
-                );
-                left_a(
-                    "Claude Code · Codex",
-                    ox + 106.0,
-                    oy + 301.0,
-                    11.0,
-                    MUTE,
-                    alpha,
-                    190.0,
-                );
-                toggle_switch(ox + 306.0, oy + 292.0, a.auto_capture_t.value, alpha);
-                if interactive {
-                    self.hit(
-                        rect(ox + 14.0, oy + 285.0, 332.0, 32.0),
+                for (y, title, hint, hover, t, action) in [
+                    (
+                        284.0,
+                        "Auto-capture",
+                        "Claude, Codex & local models",
+                        a.capture_hover.value,
+                        a.auto_capture_t.value,
                         Action::AutoCapture,
-                    );
-                }
-
-                let hint = match prefs.source {
-                    Source::Demo => "Sample usage with example rates & cache savings.",
-                    Source::Manual => "Add models in Token costs and enter daily counts.",
-                    Source::Live if prefs.auto_capture => {
-                        "Imports local Claude/Codex logs on open + record/serve."
+                    ),
+                    (
+                        314.0,
+                        "Verbose",
+                        "Token split & trend on hover",
+                        a.verbose_hover.value,
+                        a.verbose_t.value,
+                        Action::Verbose,
+                    ),
+                ] {
+                    let area = rect(ox + 14.0, oy + y - 14.0, 332.0, 28.0);
+                    if hover > 0.01 {
+                        rounded_a(area, 9.0, 0x17191d, alpha * hover);
                     }
-                    Source::Live => "Use tokenrail record, serve, or enable Auto-capture.",
-                };
-                left_a(hint, ox + 20.0, oy + 328.0, 11.0, DIM, alpha, 320.0);
+                    left_a(title, ox + 20.0, oy + y, 12.0, WHITE, alpha, 85.0);
+                    left_a(hint, ox + 110.0, oy + y, 11.0, MUTE, alpha, 190.0);
+                    toggle_switch(ox + 306.0, oy + y - 9.0, t, alpha);
+                    if interactive {
+                        self.hit(area, action);
+                    }
+                }
                 let cur_hov = a.currency_hover.value.clamp(0.0, 1.0);
                 if cur_hov > 0.01 {
                     rounded_a(
@@ -1305,16 +1318,23 @@ impl Canvas<'_> {
         let summary_a = alpha * (1.0 - detail_t);
         let detail_a = alpha * detail_t;
 
-        left_a("Model", ox + 20.0, oy + 88.0, 11.0, MUTE, alpha, 90.0);
+        let selectable = prefs.source != Source::Demo;
+        if selectable {
+            let count = format!("{} / {MAX_RAIL} on rail", s.rail_visible().count());
+            right_a(&count, ox + 294.0, oy + 51.0, 11.0, DIM, alpha, 94.0);
+            left_a("Rail", ox + 20.0, oy + 78.0, 11.0, MUTE, alpha, 34.0);
+        }
+        let name_x = if selectable { 58.0 } else { 43.0 };
+        left_a("Model", ox + name_x, oy + 78.0, 11.0, MUTE, alpha, 78.0);
         let columns = [ox + 214.0, ox + 277.0, ox + 340.0];
         if summary_a > 0.004 {
             for (label, x) in ["Used", "Spent", "Left"].iter().zip(columns) {
-                right_a(label, x, oy + 88.0, 11.0, MUTE, summary_a, 58.0)
+                right_a(label, x, oy + 78.0, 11.0, MUTE, summary_a, 58.0)
             }
         }
         if detail_a > 0.004 {
             for (label, x) in ["Tokens", "In / 1M", "Out / 1M"].iter().zip(columns) {
-                right_a(label, x, oy + 88.0, 11.0, MUTE, detail_a, 58.0)
+                right_a(label, x, oy + 78.0, 11.0, MUTE, detail_a, 58.0)
             }
         }
 
@@ -1346,19 +1366,42 @@ impl Canvas<'_> {
         for (slot, i) in s.visible().enumerate() {
             let m = &models[i];
             let sum = m.summary(s.day, prefs.period);
-            let y = oy + 118.0 + slot as f64 * 37.0;
+            let y = oy + cost_row_y(slot);
             let row_hov = a.cost_row_hover[slot].value.clamp(0.0, 1.0);
             if row_hov > 0.01 {
                 rounded_a(
-                    rect(ox + 12.0, y - 17.0, 336.0, 34.0),
+                    rect(ox + 12.0, y - 13.0, 336.0, 26.0),
                     9.0,
                     0x17191d,
                     row_alpha * row_hov,
                 );
             }
-            self.icons
-                .draw(&m.name, ox + 28.0 + row_dx, y, 15.0, row_alpha);
-            left_a(&m.name, ox + 43.0 + row_dx, y, 12.0, WHITE, row_alpha, 92.0);
+            if selectable {
+                toggle_switch(
+                    ox + 16.0 + row_dx,
+                    y - 9.0,
+                    a.row_enabled[slot].value,
+                    row_alpha,
+                );
+                if interactive {
+                    self.hit(
+                        rect(ox + 12.0, y - COST_ROW_HEIGHT / 2.0, 42.0, COST_ROW_HEIGHT),
+                        Action::ToggleModel(i),
+                    );
+                }
+            } else {
+                self.icons
+                    .draw(&m.name, ox + 28.0 + row_dx, y, 15.0, row_alpha);
+            }
+            left_a(
+                &m.name,
+                ox + name_x + row_dx,
+                y,
+                12.0,
+                WHITE,
+                row_alpha,
+                135.0 - name_x,
+            );
             sparkline_bars(
                 ox + 139.0 + row_dx,
                 y + 6.0,
@@ -1385,7 +1428,12 @@ impl Canvas<'_> {
             }
             if interactive {
                 self.hit(
-                    rect(ox + 12.0, y - 18.0, 336.0, 36.0),
+                    rect(
+                        ox + name_x - 4.0,
+                        y - COST_ROW_HEIGHT / 2.0,
+                        352.0 - name_x,
+                        COST_ROW_HEIGHT,
+                    ),
                     Action::Edit(Some(i)),
                 );
             }
@@ -1412,7 +1460,7 @@ impl Canvas<'_> {
             );
         }
 
-        line_a(ox + 20.0, oy + 213.0, 320.0, alpha);
+        line_a(ox + 20.0, oy + 223.0, 320.0, alpha);
         if detail_a > 0.004 {
             let split = if total.reasoning > 0 {
                 format!(
@@ -1546,7 +1594,7 @@ impl Canvas<'_> {
             );
         }
 
-        if s.pages() > 1 {
+        if s.costs_pages() > 1 {
             self.pager(s, ox + 294.0, oy + 360.0, 80.0, alpha, interactive)
         }
 
@@ -1577,7 +1625,31 @@ impl Canvas<'_> {
                     footer.push_str(&format!("  ·  {sign}{pct}% vs 7d"));
                 }
             }
-            left_a(&footer, ox + 20.0, oy + 396.0, 11.0, DIM, alpha, 320.0);
+            let mut footer_alpha = alpha;
+            for (slot, i) in s.visible().enumerate() {
+                let hover = a.cost_row_hover[slot].value;
+                if hover > 0.01 {
+                    footer_alpha *= 1.0 - smoothstep(0.0, 0.5, hover);
+                    left_a(
+                        &models[i].name,
+                        ox + 20.0,
+                        oy + 396.0,
+                        11.0,
+                        WHITE,
+                        alpha * smoothstep(0.5, 1.0, hover),
+                        320.0,
+                    );
+                }
+            }
+            left_a(
+                &footer,
+                ox + 20.0,
+                oy + 396.0,
+                11.0,
+                DIM,
+                footer_alpha,
+                320.0,
+            );
         }
     }
 }

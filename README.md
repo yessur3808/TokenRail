@@ -51,7 +51,7 @@ Expect `TokenRail-macOS.zip: OK`. If the result differs, discard the ZIP and dow
 
 ## Your first minute
 
-**TokenRail starts in Demo mode.** The three rings use example data. Hover over Claude to see €2.44 spent and €0.89 left. Click the ring or pushpin to leave the card open. Click again to unpin. With more than three models, use the arrows below the rings to turn the page.
+**TokenRail starts in Demo mode.** The three rings use example data. Hover over Claude to see €2.44 spent and €0.89 left. Click the ring or pushpin to leave the card open. Click again to unpin.
 
 Click the **gear** or right-click the rail. In **Sidebar**, choose how to supply your numbers.
 
@@ -63,11 +63,21 @@ Click the **gear** or right-click the rail. In **Sidebar**, choose how to supply
 
 **Want a quick manual example?** Name a model `My assistant`, enter `5` as the daily spend limit and `1.25` as extra spend today. Leave token counts at zero. After saving, you’ll see **25%** used and **3.75** left in your chosen currency. Manual entries replace today’s values. Only add extra spend for charges the token rates don’t already cover.
 
+### Choose your eight rings
+
+**Manual** and **Live feed** each show up to eight models at once. The first eight appear automatically, including when you upgrade. TokenRail keeps tracking the others and includes them in totals.
+
+1. Open **Settings → Token costs**. The header shows how many of the eight slots are in use.
+2. Use the arrows below the list to browse all models. Hover over a row to see a longer name at the bottom.
+3. Turn off a **Rail** switch to free a slot, turn on the one you want, then choose **Save changes**. Click the model name to edit its budget or rates.
+
+Enable **Settings → Sidebar → Verbose** for input, output, cache and a seven-day trend on hover. In Terminal, run `/Applications/TokenRail.app/Contents/MacOS/tokenrail status --verbose` to list all live models with token breakdowns and a marker for hidden rows.
+
 ## Connect a model
 
 TokenRail supports three zero-key ways to capture real usage in **Live feed** mode:
 
-1. **Auto-capture (Claude Code & Codex CLI)**: Turn on **Auto-capture** in **Settings → Sidebar** (or run `tokenrail sync`). TokenRail incrementally reads new usage events from `~/.claude/projects/` and `~/.codex/sessions/` on demand—never polling in the background and never double-counting.
+1. **Auto-capture** reads usage from Claude Code and Codex CLI logs in `~/.claude/projects/` and `~/.codex/sessions/`. Enable **Settings → Sidebar → Auto-capture → Save changes** to switch to Live feed. TokenRail checks on launch, when expanding the rail and when opening or saving settings. Scans are spaced at least five seconds apart. Run `/Applications/TokenRail.app/Contents/MacOS/tokenrail sync` for a one-time scan.
 2. **Local HTTP collector (`tokenrail serve`)**: Start a localhost-only collector (`127.0.0.1:4319`) for apps, scripts, or proxies that prefer HTTP over shell piping:
    ```sh
    /Applications/TokenRail.app/Contents/MacOS/tokenrail serve
@@ -78,6 +88,12 @@ TokenRail supports three zero-key ways to capture real usage in **Live feed** mo
 3. **CLI pipe (`tokenrail record` / `tokenrail tap` / `tokenrail devin`)**: Pipe completed API JSON responses directly from shell commands.
 
 TokenRail never asks for provider logins or scrapes cloud accounts. For desktop/web UIs that don’t expose responses, use **Manual** mode.
+
+### Find models installed on this Mac
+
+Auto-capture and `sync` also find Ollama manifests under `~/.ollama/models` (or `OLLAMA_MODELS` when set for TokenRail) and GGUF or safetensors files in the publisher and repository folders under `~/.lmstudio/models` and `~/.cache/lm-studio/models`. TokenRail reads directory entries without starting a server or loading weights.
+
+Discovered models start at zero. Send responses with `record`, `tap` or the HTTP collector to count usage. If your server reports a different name, pass the exact ID shown by `status`, for example `"$rail" record "publisher/repo" < response.json` after setting `rail` below. Removing a live model prevents discovery from adding it again. You can still add it manually or send new usage for it.
 
 ### Try a local event
 
@@ -169,7 +185,7 @@ The importer uses the report’s billing dates in Unix seconds and total ACUs ac
 
 TokenRail keeps model names, preferences, prices and daily totals in `~/Library/Application Support/TokenRail/usage.json`. It doesn’t persist prompts or completions. Each source supports up to 128 user models. Older daily entries are pruned on the next write to that model, using a 30-day window.
 
-The native AppKit panel redraws on changes. It uses local notifications for usage updates, day changes, wake and display changes. There is no continuous rendering loop or background provider polling. To check CPU time and resident memory on your own Mac, run [measure-idle.sh](measure-idle.sh) from a source checkout while the app is open.
+Auto-capture also saves local log paths, offsets and deduplication metadata in `capture.json` in the same folder. The native AppKit panel redraws on changes. It uses local notifications for usage updates, day changes, wake and display changes. There is no continuous rendering loop or background provider polling. To check CPU time and resident memory on your own Mac, run [measure-idle.sh](measure-idle.sh) from a source checkout while the app is open.
 
 ## Troubleshooting
 

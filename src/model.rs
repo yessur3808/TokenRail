@@ -209,9 +209,12 @@ pub struct Settings {
     pub usd: bool,
     #[serde(default)]
     pub currency: Option<Currency>,
-    /// Opt-in incremental auto-capture from local Claude Code & Codex session logs.
+    /// Opt-in incremental auto-capture from local AI tools & models.
     #[serde(default)]
     pub auto_capture: bool,
+    /// Show expanded hover cards, token splits, sparklines, and secondary rail metrics.
+    #[serde(default)]
+    pub verbose: bool,
 }
 impl Settings {
     pub fn currency(self) -> Currency {
@@ -269,6 +272,9 @@ pub struct Model {
     pub token_cap: u64,
     pub rates: [f64; 4],
     pub days: BTreeMap<i32, Usage>,
+    /// When true, the model stays tracked in Token costs & totals but is omitted from the rail.
+    #[serde(default)]
+    pub hidden: bool,
 }
 impl Model {
     pub fn new(name: String) -> Self {
@@ -278,6 +284,7 @@ impl Model {
             token_cap: 100_000,
             rates: [0.; 4],
             days: BTreeMap::new(),
+            hidden: false,
         }
     }
 
@@ -530,17 +537,37 @@ impl Summary {
     }
 }
 
+pub const MAX_RAIL: usize = 8;
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Store {
     pub settings: Settings,
     pub demo_rates: Option<[[f64; 4]; 3]>,
     pub manual: Vec<Model>,
     pub live: Vec<Model>,
+    /// Models the user explicitly deleted so local discovery does not re-add them.
+    #[serde(default)]
+    pub dismissed: Vec<String>,
     #[cfg(any(test, target_os = "macos"))]
     #[serde(skip)]
     pub demo: Vec<Model>,
 }
 impl Store {
+    // Ledgers written before 0.5 had no visibility settings.
+    pub fn limit_rail(&mut self) {
+        for group in [&mut self.live, &mut self.manual] {
+            for model in group.iter_mut().filter(|m| !m.hidden).skip(MAX_RAIL) {
+                model.hidden = true;
+            }
+        }
+    }
+
+    fn add_live(&mut self, name: String) {
+        let mut model = Model::new(name);
+        model.hidden = self.live.iter().filter(|m| !m.hidden).count() >= MAX_RAIL;
+        self.live.push(model);
+    }
+
     #[cfg(any(test, target_os = "macos"))]
     pub fn models(&self) -> &[Model] {
         match self.settings.source {
@@ -617,7 +644,7 @@ impl Store {
             if index >= 128 {
                 return Err("Live feed full. Remove unused models in Token costs.".into());
             }
-            self.live.push(Model::new(name));
+            self.add_live(name);
         }
         let model = &mut self.live[index];
         model.days.retain(|day, _| *day > today - 30);
@@ -627,6 +654,41 @@ impl Store {
         }
         u.add(usage);
         Ok(())
+    }
+
+    // Native Ollama replies can include or omit the default tag. Prefer an
+    // exact existing ID so upgrades preserve previously tracked names and rates.
+    pub fn match_ollama(&self, name: &mut String) {
+        if self.live.iter().any(|m| m.name == *name) {
+            return;
+        }
+        let base = name.strip_suffix(":latest").unwrap_or(name);
+        if let Some(existing) = self
+            .live
+            .iter()
+            .find(|m| m.name.strip_suffix(":latest").unwrap_or(&m.name) == base)
+        {
+            name.clone_from(&existing.name);
+        }
+    }
+
+    pub fn can_discover(&self, name: &str) -> bool {
+        valid_name(name).is_ok()
+            && self.live.len() < 128
+            && !self
+                .live
+                .iter()
+                .map(|m| &m.name)
+                .chain(&self.dismissed)
+                .any(|id| id == name || id.strip_suffix(":latest") == Some(name))
+    }
+
+    pub fn ensure_discovered(&mut self, name: String) -> bool {
+        if !self.can_discover(&name) {
+            return false;
+        }
+        self.add_live(name);
+        true
     }
 }
 
@@ -676,7 +738,7 @@ impl Store {
             if self.live.len() >= 128 {
                 return Err("Live feed full".into());
             }
-            self.live.push(Model::new(name.into()));
+            self.add_live(name.into());
         }
         let model = self.live.iter_mut().find(|m| m.name == name).unwrap();
         model.daily = budget;

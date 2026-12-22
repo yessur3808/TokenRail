@@ -63,14 +63,14 @@ fn manual_edit_is_transactional_and_pages_wrap() {
     fields[3] = "2,5".into();
     fields[7] = "1000000".into();
     fields[9] = "1".into();
-    for i in 1..=4 {
+    for i in 1..=6 {
         fields[0] = format!("Local {i}");
         s.apply(None, &fields).unwrap()
     }
-    assert_eq!(s.visible(), 3..4);
+    assert_eq!(s.visible(), 5..6);
     assert!(s.apply(None, &fields).is_err());
     s.change_page(1);
-    assert_eq!(s.visible(), 0..3);
+    assert_eq!(s.visible(), 0..5);
     let summary = s.db.manual[0].summary(80, Period::Today);
     assert_eq!(summary.percent(), "70%");
     fields[1] = "NaN".into();
@@ -410,6 +410,7 @@ fn settings_segments_and_tabs_animate_smoothly() {
         HoverTarget::Save,
         HoverTarget::Currency,
         HoverTarget::AutoCapture,
+        HoverTarget::Verbose,
         HoverTarget::Update,
         HoverTarget::CostRow(1),
         HoverTarget::None,
@@ -776,4 +777,111 @@ fn localhost_http_collector_records_and_reports_status() {
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn legacy_rail_selection_survives_edits_and_new_events() {
+    let mut db = Store::default();
+    db.settings.source = Source::Live;
+    for n in 0..10 {
+        db.live.push(Model::new(format!("M{n}")));
+    }
+    let mut legacy = serde_json::to_value(&db).unwrap();
+    legacy.as_object_mut().unwrap().remove("dismissed");
+    legacy["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("verbose");
+    for model in legacy["live"].as_array_mut().unwrap() {
+        model.as_object_mut().unwrap().remove("hidden");
+    }
+    let mut draft = State::load(serde_json::from_value(legacy).unwrap(), 100);
+    assert!(!draft.db.settings.verbose);
+    assert!(draft.rail_visible().eq(0..8));
+    draft.screen = Screen::Costs;
+    let mut animation = Anim::at_dot();
+    animation.sync(&draft);
+    assert!(draft.toggle_rail_visibility(9).is_err());
+    draft.pin = Some(1);
+    draft.hover = Some(1);
+    draft.toggle_rail_visibility(1).unwrap();
+    animation.sync(&draft);
+    animation.step(0.04);
+    assert!((0.01..0.99).contains(&animation.row_enabled[1].value));
+    draft.change_page(1);
+    animation.sync(&draft);
+    assert_eq!(animation.row_enabled[1].value, 1.0);
+    assert_eq!((draft.pin, draft.hover), (None, None));
+    assert_eq!(draft.rail_visible().count(), 7);
+    draft.toggle_rail_visibility(9).unwrap();
+    draft.db.settings.verbose = true;
+    db.record(
+        100,
+        "M1".into(),
+        Usage {
+            input: 50,
+            ..Usage::default()
+        },
+    )
+    .unwrap();
+    draft.save_into(&mut db);
+    db.record(100, "M10".into(), Usage::default()).unwrap();
+    assert!(db.live[10].hidden);
+    let restored = State::load(
+        serde_json::from_slice(&serde_json::to_vec(&db).unwrap()).unwrap(),
+        100,
+    );
+    assert!(restored.db.settings.verbose);
+    assert!(restored.rail_visible().eq([0, 2, 3, 4, 5, 6, 7, 9]));
+    assert_eq!(restored.db.live[1].summary(100, Period::Today).tokens, 50);
+    assert_eq!(restored.costs_pages(), 3);
+}
+
+#[test]
+fn settings_reserve_selected_slots_during_discovery_and_respect_removal() {
+    let mut db = Store::default();
+    db.settings.source = Source::Live;
+    for n in 0..9 {
+        assert!(db.ensure_discovered(format!("local-{n}")));
+    }
+    assert!(db.live[8].hidden);
+    db.live[0].hidden = true;
+    let mut draft = State::load(db.clone(), 100);
+    draft.toggle_rail_visibility(8).unwrap();
+    assert!(db.ensure_discovered("new".into()));
+    draft.save_into(&mut db);
+    assert!(!db.live[8].hidden && db.live[9].hidden);
+    draft.removals.push(draft.db.live.remove(8).name);
+    draft.save_into(&mut db);
+    assert!(!db.ensure_discovered("local-8".into()));
+    assert_eq!(db.live.len(), 9);
+}
+
+#[test]
+fn all_eight_hover_cards_fit_and_animation_stops() {
+    use crate::anim::{card_dimensions, rail_slots_height};
+    let mut s = State::load(Store::default(), 100);
+    s.db.settings.source = Source::Manual;
+    let mut a = Anim::at_dot();
+    for n in 0..MAX_RAIL {
+        s.db.manual.push(Model::new(format!("Test {n}")));
+        for verbose in [false, true] {
+            s.db.settings.verbose = verbose;
+            let (width, height) = card_dimensions(verbose);
+            for idx in 0..=n {
+                s.hover = Some(idx);
+                a.sync(&s);
+                for _ in 0..180 {
+                    if !a.step(1.0 / 120.0) {
+                        break;
+                    }
+                }
+                assert!(a.is_idle());
+                assert_eq!(a.card_curr, Some(idx));
+                assert_eq!(a.required_canvas(&s).0, width + 68.0);
+                assert!(a.card_slot_y.value >= 0.0);
+                assert!(a.card_slot_y.value + height <= rail_slots_height(&s));
+            }
+        }
+    }
 }

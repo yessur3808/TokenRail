@@ -48,7 +48,12 @@ pub fn directory() -> PathBuf {
 
 pub fn read(dir: &Path) -> Result<Store, String> {
     match fs::read(dir.join("usage.json")) {
-        Ok(data) => serde_json::from_slice(&data).map_err(|e| format!("Invalid usage file: {e}")),
+        Ok(data) => {
+            let mut db: Store =
+                serde_json::from_slice(&data).map_err(|e| format!("Invalid usage file: {e}"))?;
+            db.limit_rail();
+            Ok(db)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
         Err(e) => Err(e.to_string()),
     }

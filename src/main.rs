@@ -61,17 +61,45 @@ fn run() -> Result<(), String> {
                 let limit = amount(budget)?;
                 storage::update(&directory(), |s| s.devin(today(), &data, rate, limit))?;
             } else {
-                let (name, delta) = usage::parse(&data, alias.as_deref())?;
-                storage::update(&directory(), |s| s.record(today(), name, delta))?;
+                let (mut name, delta) = usage::parse(&data, alias.as_deref())?;
+                storage::update(&directory(), |s| {
+                    if alias.is_none()
+                        && (data.get("eval_count").is_some()
+                            || data.get("prompt_eval_count").is_some())
+                    {
+                        s.match_ollama(&mut name);
+                    }
+                    s.record(today(), name, delta)
+                })?;
             }
             #[cfg(target_os = "macos")]
             mac::notify();
         }
         Some("status") => {
+            let verbose_flag = match args.next().as_deref() {
+                None => false,
+                Some("--verbose" | "-v") if args.next().is_none() => true,
+                _ => return Err("Usage: tokenrail status [--verbose]".into()),
+            };
             let db = storage::read(&directory())?;
+            let verbose = verbose_flag || db.settings.verbose;
             for m in &db.live {
                 let s = m.summary(today(), db.settings.period);
                 let mut extras = Vec::new();
+                if verbose {
+                    extras.push(format!(
+                        "in {} / out {} / cache {}",
+                        model::compact(s.input),
+                        model::compact(s.output),
+                        model::compact(s.cached)
+                    ));
+                    if s.reasoning > 0 {
+                        extras.push(format!("think {}", model::compact(s.reasoning)));
+                    }
+                    if m.hidden {
+                        extras.push("hidden".into());
+                    }
+                }
                 if let Some(hit) = s.cache_hit_rate() {
                     let pct = (hit * 100.0).round() as u64;
                     if s.cache_saved >= 0.005 {
@@ -111,13 +139,13 @@ fn run() -> Result<(), String> {
         }
         Some("sync") => {
             let report = capture::sync_default(&directory())?;
-            if report.events > 0 {
+            if report.events > 0 || report.models_discovered > 0 {
                 #[cfg(target_os = "macos")]
                 mac::notify();
             }
             println!(
-                "Synced {} new calls ({} tokens) across {} updated log files.",
-                report.events, report.tokens, report.files_scanned
+                "Synced {} new calls ({} tokens) across {} log files; discovered {} local models.",
+                report.events, report.tokens, report.files_scanned, report.models_discovered
             );
         }
         Some("serve") => {
@@ -147,7 +175,7 @@ fn run() -> Result<(), String> {
             update::run_cli_update(force)?;
         }
         Some("--help" | "-h") => println!(
-            "tokenrail                 Open the macOS sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail sync            Import new usage from local Claude Code & Codex logs\ntokenrail serve [PORT]    Run localhost HTTP collector on 127.0.0.1 (default 4319)\ntokenrail status          Show live totals, cache savings, calls, and tok/s\ntokenrail update          Download and install the latest macOS release"
+            "tokenrail                 Open the macOS sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail sync            Import Claude Code and Codex usage, discover local models\ntokenrail serve [PORT]    Run localhost HTTP collector on 127.0.0.1 (default 4319)\ntokenrail status [-v]     Show live totals, add --verbose for breakdown and visibility\ntokenrail update          Download and install the latest macOS release"
         ),
         _ => return Err("Unknown command. Try --help.".into()),
     }

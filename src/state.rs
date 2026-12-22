@@ -19,7 +19,8 @@ pub struct State {
     pub screen: Screen,
     pub hover: Option<usize>,
     pub pin: Option<usize>,
-    pub page: usize,
+    /// Current page for Token costs in Settings (5 models per page, including hidden ones).
+    pub costs_page: usize,
     #[cfg(target_os = "macos")]
     pub detail: bool,
     #[cfg(target_os = "macos")]
@@ -30,10 +31,11 @@ pub struct State {
     pub confirm: bool,
 }
 
-pub const PER_PAGE: usize = 3;
+pub const COSTS_PER_PAGE: usize = 5;
 
 impl State {
     pub fn load(mut db: Store, day: i32) -> Self {
+        db.limit_rail();
         db.examples(day);
         Self {
             db,
@@ -41,29 +43,72 @@ impl State {
             ..Self::default()
         }
     }
-    pub fn pages(&self) -> usize {
-        self.db.models().len().div_ceil(PER_PAGE).max(1)
+
+    /// Translate a ring's slot into a ledger index without allocating during animation.
+    pub fn rail_visible(&self) -> impl Iterator<Item = usize> + '_ {
+        self.db
+            .models()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| (!m.hidden).then_some(i))
+            .take(MAX_RAIL)
     }
+
+    /// Number of Token costs pages in Settings (shows all models, 5 per page).
+    pub fn costs_pages(&self) -> usize {
+        self.db.models().len().div_ceil(COSTS_PER_PAGE).max(1)
+    }
+
     pub fn change_page(&mut self, dir: isize) {
-        self.page = (self.page as isize + dir).rem_euclid(self.pages() as isize) as usize;
-        self.hover = None;
-        self.pin = None;
+        self.costs_page =
+            (self.costs_page as isize + dir).rem_euclid(self.costs_pages() as isize) as usize;
     }
+
+    /// Index range of models shown on the active Token costs page (includes hidden models).
     pub fn visible(&self) -> std::ops::Range<usize> {
-        let start = self.page * PER_PAGE;
-        start..(start + PER_PAGE).min(self.db.models().len())
+        let start = self.costs_page * COSTS_PER_PAGE;
+        start..(start + COSTS_PER_PAGE).min(self.db.models().len())
     }
+
+    /// Toggles whether model `index` appears on the Rail (enforcing the max-8 rail cap).
+    pub fn toggle_rail_visibility(&mut self, index: usize) -> Result<(), String> {
+        let visible_count = self.rail_visible().count();
+        let models = self.db.models_mut();
+        let Some(m) = models.get_mut(index) else {
+            return Ok(());
+        };
+        if m.hidden {
+            if visible_count >= MAX_RAIL {
+                return Err(format!(
+                    "Rail shows up to {MAX_RAIL} models — hide one first"
+                ));
+            }
+            m.hidden = false;
+        } else {
+            m.hidden = true;
+            if self.pin == Some(index) {
+                self.pin = None;
+            }
+            if self.hover == Some(index) {
+                self.hover = None;
+            }
+        }
+        Ok(())
+    }
+
     pub fn open(&self) -> Option<usize> {
         self.hover
             .or(self.pin)
-            .filter(|i| self.visible().contains(i))
+            .filter(|&i| self.rail_visible().any(|idx| idx == i))
     }
+
     pub fn hide(&mut self) {
         self.hover = None;
         if self.screen == Screen::Rail && self.pin.is_none() {
             self.screen = Screen::Dot
         }
     }
+
     pub fn editor(&self, index: Option<usize>) -> Vec<(&'static str, String)> {
         let fresh = Model::new(String::new());
         let m = index.map(|i| &self.db.models()[i]).unwrap_or(&fresh);
@@ -94,9 +139,11 @@ impl State {
         }
         fields
     }
+
     pub fn apply(&mut self, index: Option<usize>, fields: &[String]) -> Result<(), String> {
         let mut it = fields.iter().map(|s| s.trim());
         let source = self.db.settings.source;
+        let visible_count = self.rail_visible().count();
         let models = self.db.models_mut();
         let mut m = match index {
             Some(i) => models[i].clone(),
@@ -109,7 +156,11 @@ impl State {
                 if models.len() >= 128 {
                     return Err("Remove a model first".into());
                 }
-                Model::new(name.into())
+                let mut fresh = Model::new(name.into());
+                if visible_count >= MAX_RAIL {
+                    fresh.hidden = true;
+                }
+                fresh
             }
         };
         let mut number = |integer: bool| -> Result<f64, String> {
@@ -153,26 +204,43 @@ impl State {
             models[i] = m
         } else {
             self.removals.retain(|n| n != &m.name);
-            self.page = models.len() / PER_PAGE;
-            models.push(m)
+            let new_idx = models.len();
+            self.costs_page = new_idx / COSTS_PER_PAGE;
+            models.push(m);
         }
         if source == Source::Demo {
             self.db.demo_rates = Some(std::array::from_fn(|i| self.db.demo[i].rates));
         }
         Ok(())
     }
+
     // Merge preferences into the latest ledger under lock. A producer may have
     // submitted additional responses while the settings panel was open.
     pub fn save_into(&self, target: &mut Store) {
         target.settings = self.db.settings;
         target.manual.clone_from(&self.db.manual);
         target.demo_rates = self.db.demo_rates;
+        for name in &self.removals {
+            if !target.dismissed.contains(name) {
+                target.dismissed.push(name.clone());
+            }
+        }
         target.live.retain(|m| !self.removals.contains(&m.name));
+        // Keep the user's choices ahead of new arrivals that filled a free slot while editing.
+        let mut free = MAX_RAIL.saturating_sub(self.db.live.iter().filter(|m| !m.hidden).count());
+        for m in &mut target.live {
+            if !m.hidden && !self.db.live.iter().any(|draft| draft.name == m.name) {
+                m.hidden = free == 0;
+                free = free.saturating_sub(1);
+            }
+        }
         for model in &self.db.live {
+            target.dismissed.retain(|d| d != &model.name);
             if let Some(existing) = target.live.iter_mut().find(|m| m.name == model.name) {
                 existing.daily = model.daily;
                 existing.token_cap = model.token_cap;
                 existing.rates = model.rates;
+                existing.hidden = model.hidden;
             } else {
                 target.live.push(model.clone())
             }
