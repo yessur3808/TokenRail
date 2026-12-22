@@ -31,16 +31,22 @@ jobs:
           plutil -lint "$app/Contents/Info.plist"
           codesign --verify --strict --verbose=2 "$app"
           lipo "$app/Contents/MacOS/tokenrail" -verify_arch arm64 x86_64
-      - name: Launch the extracted widget and submit one local event
+      - name: Launch the extracted widget and verify live FSEvents capture + idle CPU
         shell: bash
         run: |
           set -euo pipefail
           export TOKENRAIL_HOME="$RUNNER_TEMP/widget-data"
           rail="$RUNNER_TEMP/product/TokenRail.app/Contents/MacOS/tokenrail"
+          mkdir -p "$HOME/.claude/projects/ci-live"
+          "$rail" agents | grep -F 'Claude Code  detected'
           "$rail" &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 2
+          ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          printf '{"type":"assistant","timestamp":"%s","message":{"id":"ci_fs_1","model":"claude-ci-live","usage":{"input_tokens":1000,"output_tokens":250,"cache_read_input_tokens":300}}}\n' "$ts" >> "$HOME/.claude/projects/ci-live/session.jsonl"
           sleep 4
+          "$rail" status | grep -F 'claude-ci-live' | grep -F '1550 tokens'
           echo '{"model":"local-smoke","prompt_eval_count":800,"eval_count":223}' | "$rail" record
           "$rail" status | grep -F '1023 tokens'
           sleep 2

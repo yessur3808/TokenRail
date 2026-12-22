@@ -29,6 +29,8 @@ pub struct State {
     pub removals: Vec<String>,
     #[cfg(target_os = "macos")]
     pub confirm: bool,
+    #[cfg(target_os = "macos")]
+    pub active_agents: usize,
 }
 
 pub const COSTS_PER_PAGE: usize = 5;
@@ -39,6 +41,8 @@ impl State {
         Self {
             db,
             day,
+            #[cfg(target_os = "macos")]
+            active_agents: crate::capture::active_agent_count(),
             ..Self::default()
         }
     }

@@ -51,7 +51,7 @@ Expect `TokenRail-macOS.zip: OK`. If the result differs, discard the ZIP and dow
 
 ## Your first minute
 
-**TokenRail starts straight in Live feed with automatic local capture enabled** — no fake demo data. If you already use **Claude Code**, **Codex CLI**, **Gemini CLI**, **OpenCode**, **Ollama**, or **LM Studio** on your Mac, your real models and usage populate automatically.
+**TokenRail starts straight in Live feed with automatic local capture enabled** — no fake demo data. If you already use **Claude Code**, **Codex CLI**, **Gemini CLI**, **OpenCode**, **Cline**, **Roo Code**, **Kilo Code**, **Pi**, **Ollama**, or **LM Studio** on your Mac, your real models and usage populate automatically.
 
 Click the **gear** or right-click the rail. In **Sidebar**, choose how to supply your numbers.
 
@@ -76,12 +76,14 @@ Enable **Settings → Sidebar → Verbose** for input, output, cache and a seven
 
 TokenRail supports three zero-key ways to capture real usage in **Live feed** mode:
 
-1. **Automatic real-time log capture (on by default)**: Watches supported local agent log folders via macOS `FSEvents` (event-driven, zero polling, 0.0% idle CPU) and incrementally imports new turns as they finish:
+1. **Automatic real-time log capture (on by default)**: Watches existing local agent log folders via macOS `FSEvents` (event-driven, zero polling, 0.0% idle CPU) and incrementally imports new turns as they finish — automatically picking up newly installed agents on expand or wake:
    - **Claude Code** (`~/.claude/projects/`, `~/.config/claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects`)
-   - **Codex CLI** (`~/.codex/sessions/`, or `$CODEX_HOME/sessions`)
+   - **Codex CLI** (`~/.codex/sessions/`, `~/.codex/archived_sessions/`, or `$CODEX_HOME/sessions`)
    - **Gemini CLI** (`~/.gemini/tmp/*/chats/*.json`)
-   - **OpenCode** (`~/.local/share/opencode/storage/message/**/*.json`)
-   Toggle **Settings → Sidebar → Auto-capture** anytime, or run `/Applications/TokenRail.app/Contents/MacOS/tokenrail sync` for a manual one-time scan.
+   - **OpenCode** (`~/Library/Application Support/opencode/opencode.db`, `~/.local/share/opencode/opencode.db`, `$OPENCODE_DATA`, and legacy `storage/message/**/*.json`)
+   - **Cline, Roo Code & Kilo Code** (VS Code, VS Code Insiders, Cursor, and Windsurf `globalStorage/*/tasks/*/ui_messages.json`)
+   - **Pi** (`~/.pi/agent/sessions/` or `$PI_CODING_AGENT_DIR/sessions`)
+   Toggle **Settings → Sidebar → Auto-capture** anytime, run `/Applications/TokenRail.app/Contents/MacOS/tokenrail agents` to see which local agents are detected and watched, or run `tokenrail sync` for a manual one-time scan.
 2. **Local HTTP collector (`tokenrail serve`)**: Start a localhost-only collector (`127.0.0.1:4319`) for apps, scripts, or proxies that prefer HTTP over shell piping:
    ```sh
    /Applications/TokenRail.app/Contents/MacOS/tokenrail serve

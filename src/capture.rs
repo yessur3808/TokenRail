@@ -1,9 +1,9 @@
 //! Automatic local AI agent log capture (Claude Code, Codex CLI, Gemini CLI,
-//! OpenCode), local weight discovery (Ollama, LM Studio), and zero-dependency
-//! localhost HTTP collector (`tokenrail serve`).
+//! OpenCode, Cline, Roo Code, Kilo Code, Pi), local weight discovery (Ollama,
+//! LM Studio), and zero-dependency localhost HTTP collector (`tokenrail serve`).
 //!
 //! Designed for 0.0% idle CPU: on macOS, `FSEvents` wakes capture only when
-//! watched agent log folders change, and incremental file-offset + mtime
+//! existing agent log folders change, and incremental file-offset + mtime
 //! cursors skip unchanged files in microseconds without double-counting.
 
 use crate::{
@@ -20,6 +20,7 @@ use std::{
     net::{TcpListener, TcpStream},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    process::Command,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -93,12 +94,68 @@ pub fn parse_iso_day(ts: &str) -> Option<i32> {
     Some(day_from_unix(unix))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AgentKind {
     ClaudeCode,
     CodexCli,
     GeminiCli,
-    OpenCode,
+    OpenCodeJson,
+    OpenCodeDb,
+    Cline,
+    RooCode,
+    KiloCode,
+    PiAgent,
+}
+
+impl AgentKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::CodexCli => "Codex CLI",
+            Self::GeminiCli => "Gemini CLI",
+            Self::OpenCodeJson | Self::OpenCodeDb => "OpenCode",
+            Self::Cline => "Cline",
+            Self::RooCode => "Roo Code",
+            Self::KiloCode => "Kilo Code",
+            Self::PiAgent => "Pi",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentStatus {
+    pub name: &'static str,
+    pub detected: bool,
+    pub paths: Vec<PathBuf>,
+}
+
+fn editor_storage_roots(home: &Path) -> Vec<PathBuf> {
+    let mut bases = Vec::new();
+    for parent in [
+        home.join("Library/Application Support"),
+        home.join(".config"),
+    ] {
+        for app in ["Code", "Code - Insiders", "Cursor", "Windsurf"] {
+            bases.push(parent.join(app).join("User/globalStorage"));
+        }
+    }
+    bases
+}
+
+fn opencode_data_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![
+        home.join("Library/Application Support/opencode"),
+        home.join(".local/share/opencode"),
+    ];
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from) {
+        dirs.push(xdg.join("opencode"));
+    }
+    if let Some(dir) = std::env::var_os("OPENCODE_DATA").map(PathBuf::from) {
+        dirs.push(dir);
+    }
+    dirs.sort();
+    dirs.dedup();
+    dirs
 }
 
 fn default_agent_roots() -> Vec<(AgentKind, PathBuf)> {
@@ -109,27 +166,87 @@ fn default_agent_roots() -> Vec<(AgentKind, PathBuf)> {
         (AgentKind::ClaudeCode, home.join(".claude/projects")),
         (AgentKind::ClaudeCode, home.join(".config/claude/projects")),
         (AgentKind::CodexCli, home.join(".codex/sessions")),
+        (AgentKind::CodexCli, home.join(".codex/archived_sessions")),
         (AgentKind::GeminiCli, home.join(".gemini/tmp")),
-        (
-            AgentKind::OpenCode,
-            home.join(".local/share/opencode/storage/message"),
-        ),
+        (AgentKind::PiAgent, home.join(".pi/agent/sessions")),
     ];
     if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from) {
         roots.push((AgentKind::ClaudeCode, dir.join("projects")));
     }
     if let Some(dir) = std::env::var_os("CODEX_HOME").map(PathBuf::from) {
         roots.push((AgentKind::CodexCli, dir.join("sessions")));
+        roots.push((AgentKind::CodexCli, dir.join("archived_sessions")));
+    }
+    if let Some(dir) = std::env::var_os("PI_CODING_AGENT_DIR").map(PathBuf::from) {
+        roots.push((AgentKind::PiAgent, dir.join("sessions")));
+    }
+    for dir in opencode_data_dirs(&home) {
+        roots.push((AgentKind::OpenCodeDb, dir.join("opencode.db")));
+        roots.push((AgentKind::OpenCodeJson, dir.join("storage/message")));
+    }
+    for base in editor_storage_roots(&home) {
+        roots.push((AgentKind::Cline, base.join("saoudrizwan.claude-dev/tasks")));
+        roots.push((
+            AgentKind::RooCode,
+            base.join("rooveterinaryinc.roo-cline/tasks"),
+        ));
+        roots.push((AgentKind::KiloCode, base.join("kilocode.kilo-code/tasks")));
     }
     roots
 }
 
-/// Specific local agent & model directories watched via macOS FSEvents when auto-capture is enabled.
-#[cfg(any(test, target_os = "macos"))]
+fn is_broad_system_dir(path: &Path, home: &Path) -> bool {
+    path == home
+        || path == home.join("Library")
+        || path == home.join("Library/Application Support")
+        || path == home.join(".config")
+        || path == home.join(".local")
+        || path == home.join(".local/share")
+        || path == home.join(".cache")
+        || path.file_name().and_then(|n| n.to_str()) == Some("globalStorage")
+}
+
+fn resolve_existing_watch_dirs(candidates: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
+    let mut existing_exact: Vec<PathBuf> =
+        candidates.iter().filter(|p| p.is_dir()).cloned().collect();
+    existing_exact.sort();
+    existing_exact.dedup();
+
+    let mut dirs = existing_exact.clone();
+    for candidate in candidates {
+        if candidate.is_dir() {
+            continue;
+        }
+        if let Some(parent) = candidate.parent()
+            && parent.is_dir()
+            && home.is_none_or(|h| !is_broad_system_dir(parent, h))
+            && !existing_exact.iter().any(|exact| exact.starts_with(parent))
+        {
+            // Watch the immediate agent directory (e.g. ~/.claude) when none of its
+            // expected log subdirs exist yet, without widening active subdirs like ~/.codex/sessions.
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    // FSEvents watches recursively; drop child directories already covered by a watched ancestor.
+    let mut compact: Vec<PathBuf> = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        if !compact.iter().any(|ancestor| dir.starts_with(ancestor)) {
+            compact.push(dir);
+        }
+    }
+    compact
+}
+
+/// Candidate local agent & model directories checked for auto-capture.
 pub fn watched_directories() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = default_agent_roots()
         .into_iter()
-        .map(|(_, path)| path)
+        .map(|(kind, path)| match kind {
+            AgentKind::OpenCodeDb => path.parent().map(Path::to_path_buf).unwrap_or(path),
+            _ => path,
+        })
         .collect();
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         let ollama = std::env::var_os("OLLAMA_MODELS")
@@ -142,6 +259,88 @@ pub fn watched_directories() -> Vec<PathBuf> {
     dirs.sort();
     dirs.dedup();
     dirs
+}
+
+/// Existing directories suitable for macOS `FSEventStreamCreate` (which requires paths to exist).
+pub fn existing_watched_directories() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    resolve_existing_watch_dirs(&watched_directories(), home.as_deref())
+}
+
+/// Reports detection status for every supported local agent and model runtime.
+pub fn detected_agents() -> Vec<AgentStatus> {
+    let mut grouped: BTreeMap<&'static str, Vec<PathBuf>> = BTreeMap::new();
+    for name in [
+        "Claude Code",
+        "Codex CLI",
+        "Gemini CLI",
+        "OpenCode",
+        "Cline",
+        "Roo Code",
+        "Kilo Code",
+        "Pi",
+        "Ollama",
+        "LM Studio",
+    ] {
+        grouped.insert(name, Vec::new());
+    }
+    for (kind, path) in default_agent_roots() {
+        let exists = match kind {
+            AgentKind::OpenCodeDb => path.is_file(),
+            _ => path.is_dir(),
+        };
+        if exists {
+            grouped.entry(kind.label()).or_default().push(path);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let ollama = std::env::var_os("OLLAMA_MODELS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".ollama/models"))
+            .join("manifests");
+        if ollama.is_dir() {
+            grouped.entry("Ollama").or_default().push(ollama);
+        }
+        for lm in [
+            home.join(".lmstudio/models"),
+            home.join(".cache/lm-studio/models"),
+        ] {
+            if lm.is_dir() {
+                grouped.entry("LM Studio").or_default().push(lm);
+            }
+        }
+    }
+    let order = [
+        "Claude Code",
+        "Codex CLI",
+        "Gemini CLI",
+        "OpenCode",
+        "Cline",
+        "Roo Code",
+        "Kilo Code",
+        "Pi",
+        "Ollama",
+        "LM Studio",
+    ];
+    order
+        .into_iter()
+        .map(|name| {
+            let mut paths = grouped.remove(name).unwrap_or_default();
+            paths.sort();
+            paths.dedup();
+            AgentStatus {
+                name,
+                detected: !paths.is_empty(),
+                paths,
+            }
+        })
+        .collect()
+}
+
+/// Count of distinct local agents / runtimes currently detected on disk.
+#[cfg(target_os = "macos")]
+pub fn active_agent_count() -> usize {
+    detected_agents().into_iter().filter(|a| a.detected).count()
 }
 
 fn read_cursor(dir: &Path) -> CaptureCursor {
@@ -338,6 +537,7 @@ fn parse_codex_batch(
             && !line.contains("\"turn_context\"")
             && !line.contains("\"session_meta\"")
             && !line.contains("\"world_state\"")
+            && !line.contains("\"token_usage_record\"")
         {
             continue;
         }
@@ -433,7 +633,7 @@ fn parse_gemini_file(
         return Some(Vec::new());
     };
     let session_id = v["sessionId"].as_str().unwrap_or("");
-    let existing: HashSet<String> = cursor.seen_ids.iter().cloned().collect();
+    let mut existing: HashSet<String> = cursor.seen_ids.iter().cloned().collect();
     let mut out = Vec::new();
 
     for (idx, msg) in messages.iter().enumerate() {
@@ -480,6 +680,7 @@ fn parse_gemini_file(
                 ..Usage::default()
             },
         ));
+        existing.insert(id.clone());
         cursor.seen_ids.push(id);
     }
     if cursor.seen_ids.len() > MAX_SEEN_IDS {
@@ -489,33 +690,45 @@ fn parse_gemini_file(
     Some(out)
 }
 
-/// Parses OpenCode per-message JSON files (`~/.local/share/opencode/storage/message/<session>/<msg>.json`).
-/// Returns `None` on unreadable/malformed JSON or in-flight assistant turns so they are retried next sync.
-fn parse_opencode_file(
-    path: &Path,
+fn day_from_unix_any(ts: i64, fallback_day: i32) -> i32 {
+    let secs = if ts > 10_000_000_000 { ts / 1000 } else { ts };
+    if secs > 1_000_000_000 {
+        day_from_unix(secs)
+    } else {
+        fallback_day
+    }
+}
+
+fn push_seen_id(cursor: &mut FileCursor, id: String) {
+    if !id.is_empty() {
+        cursor.seen_ids.push(id);
+        if cursor.seen_ids.len() > MAX_SEEN_IDS {
+            let drop_n = cursor.seen_ids.len() - MAX_SEEN_IDS;
+            cursor.seen_ids.drain(0..drop_n);
+        }
+    }
+}
+
+fn parse_opencode_value(
+    v: &Value,
+    fallback_id: &str,
     cursor: &mut FileCursor,
     fallback_day: i32,
-) -> Option<Vec<(i32, String, Usage)>> {
-    let bytes = fs::read(path).ok()?;
-    let v = serde_json::from_slice::<Value>(&bytes).ok()?;
-    if v["role"].as_str() != Some("assistant") {
-        return Some(Vec::new());
+    require_role: bool,
+) -> Option<(i32, String, Usage)> {
+    if require_role && v["role"].as_str() != Some("assistant") {
+        return None;
     }
     // Wait until the message has finished streaming (`time.completed` is set).
-    // When completed, the file grows/updates its mtime so it will be scanned again automatically.
-    let Some(completed_ms) = v.pointer("/time/completed").and_then(Value::as_i64) else {
-        return Some(Vec::new());
-    };
-    let Some(tok) = v.get("tokens").filter(|t| t.is_object()) else {
-        return Some(Vec::new());
-    };
+    let completed_ms = v.pointer("/time/completed").and_then(Value::as_i64)?;
+    let tok = v.get("tokens").filter(|t| t.is_object())?;
     let id = v["id"]
         .as_str()
-        .map(str::to_owned)
-        .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned))
-        .unwrap_or_default();
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_id)
+        .to_string();
     if !id.is_empty() && cursor.seen_ids.iter().any(|s| s == &id) {
-        return Some(Vec::new());
+        return None;
     }
     let input = tok["input"].as_u64().unwrap_or(0);
     let output = tok["output"].as_u64().unwrap_or(0);
@@ -533,24 +746,16 @@ fn parse_opencode_file(
         .filter(|n| (0.0..=1e12).contains(n))
         .unwrap_or(0.0);
     if input == 0 && output == 0 && cached == 0 && write == 0 && cost == 0.0 {
-        return Some(Vec::new());
+        return None;
     }
     let model = v["modelID"]
         .as_str()
+        .or_else(|| v.pointer("/model/id").and_then(Value::as_str))
         .or_else(|| v["model"].as_str())
         .filter(|m| !m.is_empty())
         .unwrap_or("OpenCode")
         .to_string();
-    let secs = if completed_ms > 10_000_000_000 {
-        completed_ms / 1000
-    } else {
-        completed_ms
-    };
-    let day = if secs > 1_000_000_000 {
-        day_from_unix(secs)
-    } else {
-        fallback_day
-    };
+    let day = day_from_unix_any(completed_ms, fallback_day);
     let mut delta = Usage {
         input,
         output,
@@ -569,14 +774,363 @@ fn parse_opencode_file(
             ..Usage::default()
         };
     }
-    if !id.is_empty() {
-        cursor.seen_ids.push(id);
-        if cursor.seen_ids.len() > MAX_SEEN_IDS {
-            let drop_n = cursor.seen_ids.len() - MAX_SEEN_IDS;
-            cursor.seen_ids.drain(0..drop_n);
+    push_seen_id(cursor, id);
+    Some((day, model, delta))
+}
+
+/// Parses OpenCode legacy per-message JSON files (`.../opencode/storage/message/<session>/<msg>.json`).
+fn parse_opencode_file(
+    path: &Path,
+    cursor: &mut FileCursor,
+    fallback_day: i32,
+) -> Option<Vec<(i32, String, Usage)>> {
+    let bytes = fs::read(path).ok()?;
+    let v = serde_json::from_slice::<Value>(&bytes).ok()?;
+    let fallback_id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let ev = parse_opencode_value(&v, fallback_id, cursor, fallback_day, true);
+    Some(ev.into_iter().collect())
+}
+
+fn file_mtime_size(path: &Path) -> Option<(u64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some((mtime, meta.len()))
+}
+
+fn sqlite_db_fingerprint(db_path: &Path) -> Option<(u64, u64)> {
+    let (mut mtime, mut size) = file_mtime_size(db_path)?;
+    let mut wal = db_path.as_os_str().to_os_string();
+    wal.push("-wal");
+    if let Some((wm, ws)) = file_mtime_size(Path::new(&wal)) {
+        mtime = mtime.max(wm);
+        size = size.saturating_add(ws);
+    }
+    Some((mtime, size))
+}
+
+fn run_sqlite_query(db_path: &Path, sql: &str) -> Option<String> {
+    let out = Command::new("sqlite3")
+        .arg("-readonly")
+        .arg("-cmd")
+        .arg(".timeout 1000")
+        .arg(db_path)
+        .arg(sql)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8(out.stdout).ok()
+}
+
+/// Parses OpenCode v1.2+ SQLite database (`opencode.db`) read-only via system `sqlite3`.
+/// Supports both `message` (`role='assistant'`) and `session_message` (`type='assistant'`) tables.
+fn parse_opencode_sqlite(
+    db_path: &Path,
+    cutoff_secs: u64,
+    cursor: &mut FileCursor,
+    fallback_day: i32,
+) -> Option<Vec<(i32, String, Usage)>> {
+    let tables_raw = run_sqlite_query(
+        db_path,
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('message','session_message');",
+    )?;
+    let tables: Vec<&str> = tables_raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tables.is_empty() {
+        return Some(Vec::new());
+    }
+    let cutoff_ms = cutoff_secs.saturating_mul(1000);
+    let mut out = Vec::new();
+    for table in tables {
+        let (sql, require_role) = match table {
+            "message" => (
+                format!(
+                    "SELECT json_array(id, data) FROM message WHERE time_created >= {cutoff_ms} AND json_extract(data, '$.role') = 'assistant' AND json_extract(data, '$.time.completed') IS NOT NULL;"
+                ),
+                true,
+            ),
+            "session_message" => (
+                format!(
+                    "SELECT json_array(id, data) FROM session_message WHERE type = 'assistant' AND time_created >= {cutoff_ms} AND json_extract(data, '$.time.completed') IS NOT NULL;"
+                ),
+                false,
+            ),
+            _ => continue,
+        };
+        let rows = run_sqlite_query(db_path, &sql)?;
+        for line in rows.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(arr) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let Some(id) = arr.get(0).and_then(Value::as_str) else {
+                continue;
+            };
+            if cursor.seen_ids.iter().any(|s| s == id) {
+                continue;
+            }
+            let data_val = match arr.get(1) {
+                Some(Value::String(raw)) => match serde_json::from_str::<Value>(raw) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                },
+                Some(v) if v.is_object() => v.clone(),
+                _ => continue,
+            };
+            if let Some(ev) =
+                parse_opencode_value(&data_val, id, cursor, fallback_day, require_role)
+            {
+                out.push(ev);
+            }
         }
     }
-    Some(vec![(day, model, delta)])
+    Some(out)
+}
+
+fn read_cline_task_model(ui_messages_path: &Path) -> Option<String> {
+    let meta_path = ui_messages_path.parent()?.join("task_metadata.json");
+    let bytes = fs::read(meta_path).ok()?;
+    let v = serde_json::from_slice::<Value>(&bytes).ok()?;
+    for ptr in [
+        "/modelUsage/modelId",
+        "/modelUsage/model_id",
+        "/model_usage/model_id",
+        "/model_usage/modelId",
+        "/modelId",
+    ] {
+        if let Some(m) = v
+            .pointer(ptr)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(m.to_string());
+        }
+    }
+    if let Some(arr) = v
+        .get("model_usage")
+        .or_else(|| v.get("modelUsage"))
+        .and_then(Value::as_array)
+        && let Some(last) = arr.last()
+        && let Some(m) = last["model_id"]
+            .as_str()
+            .or_else(|| last["modelId"].as_str())
+            .filter(|s| !s.is_empty())
+    {
+        return Some(m.to_string());
+    }
+    None
+}
+
+/// Parses Cline / Roo Code / Kilo Code task transcripts (`tasks/<task_id>/ui_messages.json`).
+fn parse_cline_file(
+    path: &Path,
+    default_label: &str,
+    cursor: &mut FileCursor,
+    fallback_day: i32,
+) -> Option<Vec<(i32, String, Usage)>> {
+    if path.file_name().and_then(|n| n.to_str()) != Some("ui_messages.json") {
+        return Some(Vec::new());
+    }
+    let bytes = fs::read(path).ok()?;
+    let arr = serde_json::from_slice::<Value>(&bytes).ok()?;
+    let Some(messages) = arr.as_array() else {
+        return Some(Vec::new());
+    };
+    let task_model = read_cline_task_model(path);
+    let mut existing: HashSet<String> = cursor.seen_ids.iter().cloned().collect();
+    let mut out = Vec::new();
+
+    for (idx, msg) in messages.iter().enumerate() {
+        if msg["type"].as_str() != Some("say") || msg["say"].as_str() != Some("api_req_started") {
+            continue;
+        }
+        if msg["partial"].as_bool() == Some(true) {
+            continue;
+        }
+        let Some(raw_text) = msg["text"].as_str() else {
+            continue;
+        };
+        let Ok(info) = serde_json::from_str::<Value>(raw_text) else {
+            continue;
+        };
+        let input = info["tokensIn"].as_u64().unwrap_or(0);
+        let output = info["tokensOut"].as_u64().unwrap_or(0);
+        let cached = info["cacheReads"].as_u64().unwrap_or(0);
+        let write = info["cacheWrites"].as_u64().unwrap_or(0);
+        let cost = info["cost"]
+            .as_f64()
+            .filter(|n| (0.0..=1e12).contains(n))
+            .unwrap_or(0.0);
+        // `api_req_started` is written with zero tokens initially and updated on completion.
+        if input == 0 && output == 0 && cached == 0 && write == 0 && cost == 0.0 {
+            continue;
+        }
+        let ts = msg["ts"].as_i64().unwrap_or(0);
+        let id = if ts > 0 {
+            format!("{ts}:{idx}")
+        } else {
+            format!("idx:{idx}")
+        };
+        if existing.contains(&id) {
+            continue;
+        }
+        let model = info["model"]
+            .as_str()
+            .or_else(|| info["modelId"].as_str())
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned)
+            .or_else(|| task_model.clone())
+            .unwrap_or_else(|| default_label.to_string());
+        let day = if ts > 0 {
+            day_from_unix_any(ts, fallback_day)
+        } else {
+            fallback_day
+        };
+        let mut delta = Usage {
+            input,
+            output,
+            cached,
+            write,
+            calls: 1,
+            ..Usage::default()
+        };
+        if cost > 0.0 {
+            delta = Usage {
+                cost,
+                prepaid: delta.tokens(),
+                calls: 1,
+                ..Usage::default()
+            };
+        }
+        out.push((day, model, delta));
+        existing.insert(id.clone());
+        push_seen_id(cursor, id);
+    }
+    Some(out)
+}
+
+/// Parses Pi coding agent session logs (`~/.pi/agent/sessions/**/*.jsonl`).
+fn parse_pi_batch(
+    lines: &[String],
+    cursor: &mut FileCursor,
+    fallback_day: i32,
+) -> Vec<(i32, String, Usage)> {
+    let mut existing: HashSet<String> = cursor.seen_ids.iter().cloned().collect();
+    let mut out = Vec::new();
+    for line in lines {
+        if !line.contains("\"usage\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        // Support both nested `{"type":"message","message":{"role":"assistant",...}}`
+        // and flat `{"type":"message","role":"assistant",...}` session entries.
+        let msg = v.get("message").filter(|m| m.is_object()).unwrap_or(&v);
+        if msg["role"].as_str() != Some("assistant") {
+            continue;
+        }
+        let Some(u) = msg
+            .get("usage")
+            .or_else(|| v.get("usage"))
+            .filter(|u| u.is_object())
+        else {
+            continue;
+        };
+        let id = v["id"]
+            .as_str()
+            .or_else(|| msg["id"].as_str())
+            .map(str::to_owned);
+        if let Some(ref id_str) = id
+            && existing.contains(id_str)
+        {
+            continue;
+        }
+        let input = u["input"]
+            .as_u64()
+            .or_else(|| u["input_tokens"].as_u64())
+            .or_else(|| u["inputTokens"].as_u64())
+            .unwrap_or(0);
+        let output = u["output"]
+            .as_u64()
+            .or_else(|| u["output_tokens"].as_u64())
+            .or_else(|| u["outputTokens"].as_u64())
+            .unwrap_or(0);
+        let cached = u["cacheRead"]
+            .as_u64()
+            .or_else(|| u["cacheReadTokens"].as_u64())
+            .or_else(|| u["cache_read_input_tokens"].as_u64())
+            .unwrap_or(0);
+        let write = u["cacheWrite"]
+            .as_u64()
+            .or_else(|| u["cacheWriteTokens"].as_u64())
+            .or_else(|| u["cache_creation_input_tokens"].as_u64())
+            .unwrap_or(0);
+        let cost = u
+            .pointer("/cost/total")
+            .and_then(Value::as_f64)
+            .or_else(|| u["cost_usd"].as_f64())
+            .or_else(|| u["cost"].as_f64())
+            .filter(|n| (0.0..=1e12).contains(n))
+            .unwrap_or(0.0);
+        if input == 0 && output == 0 && cached == 0 && write == 0 && cost == 0.0 {
+            continue;
+        }
+        let model = msg["model"]
+            .as_str()
+            .or_else(|| v["model"].as_str())
+            .filter(|m| !m.is_empty())
+            .unwrap_or("Pi")
+            .to_string();
+        let day = msg["timestamp"]
+            .as_i64()
+            .or_else(|| v["timestamp"].as_i64())
+            .map(|t| day_from_unix_any(t, fallback_day))
+            .or_else(|| {
+                msg["timestamp"]
+                    .as_str()
+                    .or_else(|| v["timestamp"].as_str())
+                    .and_then(parse_iso_day)
+            })
+            .unwrap_or(fallback_day);
+        let mut delta = Usage {
+            input,
+            output,
+            cached,
+            write,
+            calls: 1,
+            ..Usage::default()
+        };
+        if cost > 0.0 {
+            delta = Usage {
+                cost,
+                prepaid: delta.tokens(),
+                calls: 1,
+                ..Usage::default()
+            };
+        }
+        out.push((day, model, delta));
+        if let Some(id_str) = id {
+            existing.insert(id_str.clone());
+            push_seen_id(cursor, id_str);
+        }
+    }
+    out
 }
 
 // Inspect directory entries only. Never load model weights or start a local server.
@@ -675,9 +1229,39 @@ pub fn sync_roots(
         roots.push((AgentKind::GeminiCli, p.to_path_buf()));
     }
     if let Some(p) = opencode_root {
-        roots.push((AgentKind::OpenCode, p.to_path_buf()));
+        roots.push((AgentKind::OpenCodeJson, p.to_path_buf()));
     }
     sync_with_roots(store_dir, &roots, &[], now_day)
+}
+
+#[cfg(test)]
+pub fn sync_extended_roots(
+    store_dir: &Path,
+    opencode_db: Option<&Path>,
+    cline_root: Option<&Path>,
+    roo_root: Option<&Path>,
+    pi_root: Option<&Path>,
+    now_day: i32,
+) -> Result<SyncReport, String> {
+    let mut roots = Vec::new();
+    if let Some(p) = opencode_db {
+        roots.push((AgentKind::OpenCodeDb, p.to_path_buf()));
+    }
+    if let Some(p) = cline_root {
+        roots.push((AgentKind::Cline, p.to_path_buf()));
+    }
+    if let Some(p) = roo_root {
+        roots.push((AgentKind::RooCode, p.to_path_buf()));
+    }
+    if let Some(p) = pi_root {
+        roots.push((AgentKind::PiAgent, p.to_path_buf()));
+    }
+    sync_with_roots(store_dir, &roots, &[], now_day)
+}
+
+#[cfg(test)]
+pub fn test_resolve_watch_dirs(candidates: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
+    resolve_existing_watch_dirs(candidates, home)
 }
 
 pub fn sync_default(store_dir: &Path) -> Result<SyncReport, String> {
@@ -714,9 +1298,38 @@ fn sync_with_roots(
     let mut cursor_dirty = false;
 
     for (kind, root) in roots {
+        if *kind == AgentKind::OpenCodeDb {
+            let Some((mtime, size)) = sqlite_db_fingerprint(root) else {
+                continue;
+            };
+            let key = root.to_string_lossy().into_owned();
+            active_keys.insert(key.clone());
+            let entry = cursor.files.entry(key).or_default();
+            if entry.mtime == mtime && entry.size == size {
+                continue;
+            }
+            report.files_scanned += 1;
+            let Some(evs) = parse_opencode_sqlite(root, cutoff, entry, now_day) else {
+                continue;
+            };
+            entry.mtime = mtime;
+            entry.size = size;
+            cursor_dirty = true;
+            for ev in evs {
+                report.events += 1;
+                report.tokens += ev.2.tokens();
+                pending.push(ev);
+            }
+            continue;
+        }
         let ext = match kind {
-            AgentKind::ClaudeCode | AgentKind::CodexCli => "jsonl",
-            AgentKind::GeminiCli | AgentKind::OpenCode => "json",
+            AgentKind::ClaudeCode | AgentKind::CodexCli | AgentKind::PiAgent => "jsonl",
+            AgentKind::GeminiCli
+            | AgentKind::OpenCodeJson
+            | AgentKind::Cline
+            | AgentKind::RooCode
+            | AgentKind::KiloCode => "json",
+            AgentKind::OpenCodeDb => unreachable!(),
         };
         let mut files = Vec::new();
         collect_recent_files(root, ext, cutoff, 0, &mut files);
@@ -729,7 +1342,7 @@ fn sync_with_roots(
             }
             report.files_scanned += 1;
             let batch = match kind {
-                AgentKind::ClaudeCode | AgentKind::CodexCli => {
+                AgentKind::ClaudeCode | AgentKind::CodexCli | AgentKind::PiAgent => {
                     if size < entry.offset {
                         entry.offset = 0;
                         entry.codex_total = 0;
@@ -745,6 +1358,7 @@ fn sync_with_roots(
                     match kind {
                         AgentKind::ClaudeCode => parse_claude_batch(&lines, entry, now_day),
                         AgentKind::CodexCli => parse_codex_batch(&lines, entry, now_day),
+                        AgentKind::PiAgent => parse_pi_batch(&lines, entry, now_day),
                         _ => Vec::new(),
                     }
                 }
@@ -757,7 +1371,7 @@ fn sync_with_roots(
                     cursor_dirty = true;
                     evs
                 }
-                AgentKind::OpenCode => {
+                AgentKind::OpenCodeJson => {
                     let Some(evs) = parse_opencode_file(&path, entry, now_day) else {
                         continue;
                     };
@@ -766,6 +1380,16 @@ fn sync_with_roots(
                     cursor_dirty = true;
                     evs
                 }
+                AgentKind::Cline | AgentKind::RooCode | AgentKind::KiloCode => {
+                    let Some(evs) = parse_cline_file(&path, kind.label(), entry, now_day) else {
+                        continue;
+                    };
+                    entry.mtime = mtime;
+                    entry.size = size;
+                    cursor_dirty = true;
+                    evs
+                }
+                AgentKind::OpenCodeDb => unreachable!(),
             };
             for ev in batch {
                 report.events += 1;

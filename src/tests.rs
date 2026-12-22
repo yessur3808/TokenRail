@@ -1,6 +1,9 @@
 use crate::{
     anim::{Anim, HoverTarget, resting_size},
-    capture::{handle_http_connection, parse_iso_day, sync_roots, watched_directories},
+    capture::{
+        handle_http_connection, parse_iso_day, sync_extended_roots, sync_roots,
+        test_resolve_watch_dirs, watched_directories,
+    },
     model::*,
     state::*,
     storage,
@@ -829,6 +832,193 @@ fn local_agent_capture_is_incremental_and_deduplicated() {
 
     let _ = today_day;
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn extended_agents_cline_roo_pi_and_opencode_sqlite_capture() {
+    let base = std::env::temp_dir().join(format!("tokenrail-ext-cap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let store_dir = base.join("store");
+    let cline_task = base.join("cline/1001");
+    let roo_task = base.join("roo/2002");
+    let pi_dir = base.join("pi/proj");
+    std::fs::create_dir_all(&cline_task).unwrap();
+    std::fs::create_dir_all(&roo_task).unwrap();
+    std::fs::create_dir_all(&pi_dir).unwrap();
+
+    let now_day = storage::today();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+
+    // Cline task with sibling task_metadata.json + 1 completed & 1 partial api_req_started
+    std::fs::write(
+        cline_task.join("task_metadata.json"),
+        r#"{"modelUsage":{"modelId":"claude-sonnet-4-5"}}"#,
+    )
+    .unwrap();
+    let cline_ui = cline_task.join("ui_messages.json");
+    std::fs::write(
+        &cline_ui,
+        format!(
+            r#"[{{"ts":{now_ms},"type":"say","say":"api_req_started","partial":false,"text":"{{\"tokensIn\":400,\"tokensOut\":100,\"cacheReads\":200,\"cacheWrites\":50}}"}},{{"ts":{},"type":"say","say":"api_req_started","partial":true,"text":"{{\"tokensIn\":999,\"tokensOut\":1}}"}}]"#,
+            now_ms + 1000
+        ),
+    )
+    .unwrap();
+
+    // Roo Code task without task_metadata.json -> falls back to "Roo Code" and tracks reported cost
+    std::fs::write(
+        roo_task.join("ui_messages.json"),
+        format!(
+            r#"[{{"ts":{now_ms},"type":"say","say":"api_req_started","partial":false,"text":"{{\"tokensIn\":500,\"tokensOut\":50,\"cost\":0.25}}"}}]"#
+        ),
+    )
+    .unwrap();
+
+    // Pi coding agent JSONL with both nested and flat message formats + duplicate id
+    let pi_file = pi_dir.join("session.jsonl");
+    std::fs::write(
+        &pi_file,
+        format!(
+            "{}\n{}\n{}\n",
+            format_args!(
+                r#"{{"type":"message","id":"pi_1","message":{{"role":"assistant","model":"kimi-k2","usage":{{"input":300,"output":70,"cacheRead":130,"cacheWrite":20}},"timestamp":{now_ms}}}}}"#
+            ),
+            format_args!(
+                r#"{{"type":"message","id":"pi_1","message":{{"role":"assistant","model":"kimi-k2","usage":{{"input":300,"output":70}},"timestamp":{now_ms}}}}}"#
+            ),
+            format_args!(
+                r#"{{"type":"message","id":"pi_2","role":"assistant","model":"kimi-k2","usage":{{"input_tokens":100,"output_tokens":30}},"timestamp":{now_ms}}}"#
+            ),
+        ),
+    )
+    .unwrap();
+
+    // Optional OpenCode SQLite DB (runs whenever system `sqlite3` is installed, including macOS)
+    let oc_db = base.join("opencode.db");
+    let has_sqlite = std::process::Command::new("sqlite3")
+        .arg(&oc_db)
+        .arg(format!(
+            "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+             INSERT INTO session_message VALUES ('sm_1','s1','assistant',{now_ms},'{{\"model\":{{\"id\":\"llama3.2:1b\",\"providerID\":\"ollama\"}},\"cost\":0,\"time\":{{\"created\":{now_ms},\"completed\":{now_ms}}},\"tokens\":{{\"input\":600,\"output\":40,\"reasoning\":10,\"cache\":{{\"read\":100,\"write\":0}}}}}}');
+             INSERT INTO session_message VALUES ('sm_pending','s1','assistant',{now_ms},'{{\"model\":{{\"id\":\"llama3.2:1b\"}},\"time\":{{\"created\":{now_ms}}},\"tokens\":{{\"input\":999,\"output\":1}}}}');"
+        ))
+        .status()
+        .is_ok_and(|s| s.success());
+
+    let db_arg = has_sqlite.then_some(oc_db.as_path());
+    let first = sync_extended_roots(
+        &store_dir,
+        db_arg,
+        Some(&base.join("cline")),
+        Some(&base.join("roo")),
+        Some(&base.join("pi")),
+        now_day,
+    )
+    .unwrap();
+    assert_eq!(first.events, 4 + usize::from(has_sqlite));
+
+    // Unchanged re-sync imports zero duplicates
+    let second = sync_extended_roots(
+        &store_dir,
+        db_arg,
+        Some(&base.join("cline")),
+        Some(&base.join("roo")),
+        Some(&base.join("pi")),
+        now_day,
+    )
+    .unwrap();
+    assert_eq!(second.events, 0);
+    assert_eq!(second.files_scanned, 0);
+
+    // Mark Cline's 2nd turn completed -> imports only the 1 new turn
+    std::fs::write(
+        &cline_ui,
+        format!(
+            r#"[{{"ts":{now_ms},"type":"say","say":"api_req_started","partial":false,"text":"{{\"tokensIn\":400,\"tokensOut\":100,\"cacheReads\":200,\"cacheWrites\":50}}"}},{{"ts":{},"type":"say","say":"api_req_started","partial":false,"text":"{{\"tokensIn\":200,\"tokensOut\":50}}"}}]"#,
+            now_ms + 1000
+        ),
+    )
+    .unwrap();
+    let third = sync_extended_roots(
+        &store_dir,
+        db_arg,
+        Some(&base.join("cline")),
+        Some(&base.join("roo")),
+        Some(&base.join("pi")),
+        now_day,
+    )
+    .unwrap();
+    assert_eq!(third.events, 1);
+
+    let db = storage::read(&store_dir).unwrap();
+    let cline = db
+        .live
+        .iter()
+        .find(|m| m.name == "claude-sonnet-4-5")
+        .unwrap();
+    let cs = cline.summary(now_day, Period::Today);
+    assert_eq!(cs.calls, 2);
+    assert_eq!(cs.tokens, 750 + 250);
+
+    let roo = db.live.iter().find(|m| m.name == "Roo Code").unwrap();
+    let rs = roo.summary(now_day, Period::Today);
+    assert_eq!(rs.calls, 1);
+    assert_eq!(rs.tokens, 550);
+    assert!((rs.spent - 0.25).abs() < 1e-6);
+
+    let pi = db.live.iter().find(|m| m.name == "kimi-k2").unwrap();
+    let ps = pi.summary(now_day, Period::Today);
+    assert_eq!(ps.calls, 2);
+    assert_eq!(ps.input, 400);
+    assert_eq!(ps.output, 100);
+    assert_eq!(ps.cached, 130);
+    assert_eq!(ps.write, 20);
+
+    if has_sqlite {
+        let oc = db.live.iter().find(|m| m.name == "llama3.2:1b").unwrap();
+        let os = oc.summary(now_day, Period::Today);
+        assert_eq!(os.calls, 1);
+        assert_eq!(os.input, 600);
+        assert_eq!(os.output, 40);
+        assert_eq!(os.cached, 100);
+        assert_eq!(os.reasoning, 10);
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn watch_directory_resolution_only_returns_existing_safe_dirs() {
+    let home = std::env::temp_dir().join(format!("tokenrail-watch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join(".codex/sessions")).unwrap();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(home.join("Library/Application Support/Code/User/globalStorage"))
+        .unwrap();
+
+    let candidates = vec![
+        home.join(".codex/sessions"),
+        home.join(".codex/archived_sessions"),
+        home.join(".claude/projects"),
+        home.join(".gemini/tmp"),
+        home.join(
+            "Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/tasks",
+        ),
+    ];
+    let resolved = test_resolve_watch_dirs(&candidates, Some(&home));
+    // Existing ~/.codex/sessions stays specific (never widens to ~/.codex for missing sibling).
+    assert!(resolved.contains(&home.join(".codex/sessions")));
+    assert!(!resolved.contains(&home.join(".codex")));
+    // Missing ~/.claude/projects falls back to existing ~/.claude.
+    assert!(resolved.contains(&home.join(".claude")));
+    // Missing ~/.gemini/tmp and missing Cline extension dir never watch $HOME or globalStorage.
+    assert!(!resolved.contains(&home));
+    assert!(!resolved.contains(&home.join("Library/Application Support/Code/User/globalStorage")));
+
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]

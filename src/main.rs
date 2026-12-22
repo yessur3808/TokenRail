@@ -148,6 +148,35 @@ fn run() -> Result<(), String> {
                 report.events, report.tokens, report.files_scanned, report.models_discovered
             );
         }
+        Some("agents") => {
+            if args.next().is_some() {
+                return Err("Usage: tokenrail agents".into());
+            }
+            let db = storage::read(&directory()).unwrap_or_default();
+            let watched = capture::existing_watched_directories();
+            println!(
+                "Auto-capture: {}  ({} watched folder{})",
+                if db.settings.auto_capture {
+                    "enabled"
+                } else {
+                    "disabled"
+                },
+                watched.len(),
+                if watched.len() == 1 { "" } else { "s" }
+            );
+            for agent in capture::detected_agents() {
+                if agent.detected {
+                    let joined: Vec<String> = agent
+                        .paths
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect();
+                    println!("{:<12} detected   {}", agent.name, joined.join(", "));
+                } else {
+                    println!("{:<12} not found", agent.name);
+                }
+            }
+        }
         Some("serve") => {
             let port = match args.next() {
                 None => 4319,
@@ -175,7 +204,7 @@ fn run() -> Result<(), String> {
             update::run_cli_update(force)?;
         }
         Some("--help" | "-h") => println!(
-            "tokenrail                 Open the macOS sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail sync            Import Claude, Codex, Gemini & OpenCode logs and local models\ntokenrail serve [PORT]    Run localhost HTTP collector on 127.0.0.1 (default 4319)\ntokenrail status [-v]     Show live totals, add --verbose for breakdown and visibility\ntokenrail update          Download and install the latest macOS release"
+            "tokenrail                 Open the macOS sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail sync            Import local agent logs and discover Ollama/LM Studio models\ntokenrail agents          List supported local agents and detected log paths\ntokenrail serve [PORT]    Run localhost HTTP collector on 127.0.0.1 (default 4319)\ntokenrail status [-v]     Show live totals, add --verbose for breakdown and visibility\ntokenrail update          Download and install the latest macOS release"
         ),
         _ => return Err("Unknown command. Try --help.".into()),
     }

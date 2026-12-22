@@ -95,3 +95,66 @@ fn sync_discovers_local_weights_once_and_status_tracks_hidden_usage() {
     assert!(!run(&["status"]).contains("hidden"));
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn agents_command_reports_detected_local_agents_and_syncs_pi_and_cline() {
+    let home = std::env::temp_dir().join(format!("tokenrail-agents-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let store = home.join("store");
+    let claude = home.join(".claude/projects");
+    let pi = home.join(".pi/agent/sessions/proj");
+    let cline = home.join(".config/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/t1");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::create_dir_all(&pi).unwrap();
+    std::fs::create_dir_all(&cline).unwrap();
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    std::fs::write(
+        pi.join("s.jsonl"),
+        format!(
+            "{{\"type\":\"message\",\"id\":\"p1\",\"message\":{{\"role\":\"assistant\",\"model\":\"deepseek-v3\",\"usage\":{{\"input\":1200,\"output\":300}},\"timestamp\":{now_ms}}}}}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        cline.join("ui_messages.json"),
+        format!(
+            r#"[{{"ts":{now_ms},"type":"say","say":"api_req_started","partial":false,"text":"{{\"tokensIn\":800,\"tokensOut\":200}}"}}]"#
+        ),
+    )
+    .unwrap();
+
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_tokenrail"))
+            .env("HOME", &home)
+            .env("TOKENRAIL_HOME", &store)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("OPENCODE_DATA")
+            .env_remove("XDG_DATA_HOME")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let agents = run(&["agents"]);
+    assert!(agents.contains("Auto-capture: enabled"));
+    assert!(agents.contains("Claude Code  detected"));
+    assert!(agents.contains("Pi           detected"));
+    assert!(agents.contains("Cline        detected"));
+    assert!(agents.contains("Codex CLI    not found"));
+
+    let sync = run(&["sync"]);
+    assert!(sync.contains("Synced 2 new calls (2500 tokens)"));
+    let status = run(&["status"]);
+    assert!(status.contains("deepseek-v3\t1500 tokens"));
+    assert!(status.contains("Cline\t1000 tokens"));
+
+    std::fs::remove_dir_all(home).unwrap();
+}

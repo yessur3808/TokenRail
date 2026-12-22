@@ -1079,11 +1079,25 @@ impl Canvas<'_> {
                     interactive,
                 );
 
+                let capture_hint = if s.active_agents > 0 {
+                    let noun = if s.active_agents == 1 {
+                        "source"
+                    } else {
+                        "sources"
+                    };
+                    if prefs.auto_capture {
+                        format!("Watching {} local {noun}", s.active_agents)
+                    } else {
+                        format!("{} local {noun} detected", s.active_agents)
+                    }
+                } else {
+                    "Claude, Codex, Gemini, OpenCode…".to_string()
+                };
                 for (y, title, hint, hover, t, action) in [
                     (
                         284.0,
                         "Auto-capture",
-                        "Claude, Codex, Gemini & local",
+                        capture_hint.as_str(),
                         a.capture_hover.value,
                         a.auto_capture_t.value,
                         Action::AutoCapture,
@@ -1525,7 +1539,7 @@ impl Canvas<'_> {
             (format!("Local inference speed: {tps:.0} tok/s"), MINT)
         } else {
             let fallback = match prefs.source {
-                Source::Live => "Auto-captures Claude, Codex, Gemini, OpenCode & local.",
+                Source::Live => "Auto-captures Claude, Codex, Gemini, OpenCode, Cline & Pi.",
                 Source::Manual => "Select a model to edit today's usage and rates.",
             };
             (fallback.to_string(), DIM)

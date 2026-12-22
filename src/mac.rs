@@ -118,11 +118,15 @@ mod fsevents {
     pub struct AgentWatcher {
         stream: *mut c_void,
         queue: *mut c_void,
+        watched: Vec<std::path::PathBuf>,
     }
 
     impl AgentWatcher {
-        pub fn start() -> Option<Self> {
-            let dirs = capture::watched_directories();
+        pub fn watched(&self) -> &[std::path::PathBuf] {
+            &self.watched
+        }
+
+        pub fn start(dirs: Vec<std::path::PathBuf>) -> Option<Self> {
             let strings: Vec<Retained<NSString>> = dirs
                 .iter()
                 .filter_map(|p| p.to_str())
@@ -165,7 +169,11 @@ mod fsevents {
                     dispatch_release(queue);
                     return None;
                 }
-                Some(Self { stream, queue })
+                Some(Self {
+                    stream,
+                    queue,
+                    watched: dirs,
+                })
             }
         }
     }
@@ -372,6 +380,18 @@ define_class!(
             ) {
                 self.reload(false)
             }
+            self.sync_anim_and_paint();
+        }
+        #[unsafe(method(wakeOrDayChanged:))]
+        fn wake_or_day_changed(&self, _notification: &NSNotification) {
+            if matches!(
+                self.ivars().state.borrow().screen,
+                Screen::Dot | Screen::Rail
+            ) {
+                self.reload(false);
+            }
+            self.sync_watcher();
+            self.trigger_capture_sync();
             self.sync_anim_and_paint();
         }
         #[unsafe(method(pickCurrency:))]
@@ -590,6 +610,7 @@ impl Rail {
         if state_changed {
             self.sync_anim_and_paint();
             if expanded_from_dot {
+                self.sync_watcher();
                 self.trigger_capture_sync();
             }
         } else if hover_changed {
@@ -830,11 +851,23 @@ impl Rail {
     fn sync_watcher(&self) {
         let enabled = self.ivars().state.borrow().db.settings.auto_capture;
         let mut slot = self.ivars().watcher.borrow_mut();
-        if enabled && slot.is_none() {
-            *slot = fsevents::AgentWatcher::start();
-        } else if !enabled && slot.is_some() {
+        if !enabled {
             *slot = None;
+            return;
         }
+        let dirs = capture::existing_watched_directories();
+        if dirs.is_empty() {
+            *slot = None;
+            return;
+        }
+        if slot
+            .as_ref()
+            .is_some_and(|w| w.watched() == dirs.as_slice())
+        {
+            return;
+        }
+        *slot = None;
+        *slot = fsevents::AgentWatcher::start(dirs);
     }
 
     fn trigger_capture_sync(&self) {
@@ -1162,22 +1195,23 @@ pub fn launch() {
                 Some(update_channel()),
                 None,
             );
-            for event in [
-                NSCalendarDayChangedNotification,
-                NSApplicationDidChangeScreenParametersNotification,
-            ] {
-                NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
-                    &rail,
-                    sel!(refreshRail:),
-                    Some(event),
-                    None,
-                );
-            }
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &rail,
+                sel!(wakeOrDayChanged:),
+                Some(NSCalendarDayChangedNotification),
+                None,
+            );
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &rail,
+                sel!(refreshRail:),
+                Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+            );
             NSWorkspace::sharedWorkspace()
                 .notificationCenter()
                 .addObserver_selector_name_object(
                     &rail,
-                    sel!(refreshRail:),
+                    sel!(wakeOrDayChanged:),
                     Some(NSWorkspaceDidWakeNotification),
                     None,
                 );
