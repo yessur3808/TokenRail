@@ -182,4 +182,4 @@ The script signs the bundle locally, verifies the signature and creates `dist/To
 
 ## Credits
 
-The [supplied design reference](https://github.com/yessur3808/TokenRail/releases/download/v0.1.0/Design-reference.mp4) shows the interaction that inspired the sidebar. It is separate from the TokenRail walkthrough above. Provider marks come from [Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0, with fixed sizing and white fill. See the [icon license](icons/LICENSE). Marks belong to their respective owners.
+Provider marks come from [Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0, with fixed sizing and white fill. See the [icon license](icons/LICENSE). Marks belong to their respective owners.

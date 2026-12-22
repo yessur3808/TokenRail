@@ -1,6 +1,7 @@
 use objc2::AnyThread;
 mod draw;
 use crate::{
+    anim::{self, Anim, HoverTarget},
     model::*,
     state::*,
     storage::{self, directory, today},
@@ -12,7 +13,10 @@ use objc2::{
 };
 use objc2_app_kit::*;
 use objc2_foundation::*;
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    time::Instant,
+};
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
@@ -25,6 +29,12 @@ pub fn notify() {
         NSDistributedNotificationCenter::defaultCenter()
             .postNotificationName_object_userInfo_deliverImmediately(channel(), None, None, true)
     });
+}
+
+fn anchored_frame(screen_frame: NSRect, w: f64, h: f64) -> NSRect {
+    let right = screen_frame.origin.x + screen_frame.size.width;
+    let cy = (screen_frame.origin.y + screen_frame.size.height * 0.5).round();
+    rect(right - w, (cy - h * 0.5).round(), w, h)
 }
 
 #[derive(Clone, Copy)]
@@ -42,9 +52,13 @@ enum Action {
     Quit,
     Remove,
 }
+
 #[derive(Default)]
 struct Data {
     state: RefCell<State>,
+    anim: RefCell<Anim>,
+    timer: RefCell<Option<Retained<NSTimer>>>,
+    last_tick: Cell<Option<Instant>>,
     fields: RefCell<Vec<Retained<NSTextField>>>,
     icons: RefCell<draw::Icons>,
     hits: RefCell<Vec<(NSRect, Action)>>,
@@ -57,7 +71,9 @@ define_class!(
     struct Panel;
     impl Panel {
         #[unsafe(method(canBecomeKeyWindow))]
-        fn key(&self)->bool{true}
+        fn key(&self) -> bool {
+            true
+        }
     }
 );
 
@@ -68,92 +84,282 @@ define_class!(
     struct Rail;
     impl Rail {
         #[unsafe(method(isFlipped))]
-        fn flipped(&self)->bool{true}
+        fn flipped(&self) -> bool {
+            true
+        }
         #[unsafe(method(acceptsFirstMouse:))]
-        fn first(&self,_event:Option<&NSEvent>)->bool{true}
+        fn first(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
         #[unsafe(method(drawRect:))]
-        fn draw(&self,dirty:NSRect){
+        fn draw(&self, dirty: NSRect) {
             NSColor::clearColor().setFill();
             NSRectFillUsingOperation(dirty, NSCompositingOperation::Copy);
-            let data=self.ivars();
-            draw::Canvas{icons:&mut data.icons.borrow_mut(),hits:&mut data.hits.borrow_mut()}.paint(&data.state.borrow());
+            let data = self.ivars();
+            let bounds = self.bounds();
+            draw::Canvas {
+                icons: &mut data.icons.borrow_mut(),
+                hits: &mut data.hits.borrow_mut(),
+                canvas_w: bounds.size.width,
+                canvas_h: bounds.size.height,
+            }
+            .paint(&data.state.borrow(), &data.anim.borrow());
         }
         #[unsafe(method(mouseEntered:))]
-        fn enter(&self,event:&NSEvent){
-            self.cancel_hide();
+        fn enter(&self, event: &NSEvent) {
             self.pointer(event);
         }
         #[unsafe(method(mouseMoved:))]
-        fn moved(&self,event:&NSEvent){
+        fn moved(&self, event: &NSEvent) {
             self.pointer(event);
         }
         #[unsafe(method(mouseExited:))]
-        fn exit(&self,_event:&NSEvent){
-            self.delay_hide(0.52)
+        fn exit(&self, _event: &NSEvent) {
+            let mut changed = false;
+            {
+                let mut a = self.ivars().anim.borrow_mut();
+                if a.hover_target != HoverTarget::None {
+                    a.set_hover_target(HoverTarget::None);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.start_or_stop_timer();
+                self.setNeedsDisplay(true);
+            }
+            if self.ivars().state.borrow().screen == Screen::Rail {
+                self.delay_hide(0.45);
+            }
         }
         #[unsafe(method(hideRail:))]
-        fn hide(&self,_obj:Option<&NSObject>){
-            let Some(win)=self.window() else{return};
-            let p=win.mouseLocationOutsideOfEventStream();
-            let mut s=self.ivars().state.borrow_mut();
-            if s.screen!=Screen::Rail {return}
-            let (w,h)=draw::size(&s);
-            if p.x>=0. && p.x<=w && p.y>=0. && p.y<=h {return}
+        fn hide(&self, _obj: Option<&NSObject>) {
+            let Some(win) = self.window() else { return };
+            let p = self.convertPoint_fromView(win.mouseLocationOutsideOfEventStream(), None);
+            let bounds = self.bounds();
+            let mut s = self.ivars().state.borrow_mut();
+            if s.screen != Screen::Rail {
+                return;
+            }
+            if self.point_in_rail_ui(&s, p, bounds.size.width, bounds.size.height) {
+                return;
+            }
             s.hide();
             drop(s);
-            self.layout();
+            self.sync_anim_and_paint();
+        }
+        #[unsafe(method(tickAnim:))]
+        fn tick(&self, _timer: &NSTimer) {
+            let now = Instant::now();
+            let dt = self
+                .ivars()
+                .last_tick
+                .replace(Some(now))
+                .map(|prev| now.duration_since(prev).as_secs_f64())
+                .unwrap_or(1.0 / 120.0);
+
+            let still_active = self.ivars().anim.borrow_mut().step(dt);
+            if !still_active {
+                self.stop_timer();
+                self.sync_window_frame(true);
+            } else {
+                self.sync_window_frame(false);
+            }
+            self.sync_fields_visual();
+            self.setNeedsDisplay(true);
         }
         #[unsafe(method(mouseDown:))]
-        fn down(&self,event:&NSEvent){
-            let p=self.convertPoint_fromView(event.locationInWindow(),None);
-            let hit=self.ivars().hits.borrow().iter().find(|(r,_)|{
-                p.x>=r.origin.x && p.x<r.origin.x+r.size.width &&
-                p.y>=r.origin.y && p.y<r.origin.y+r.size.height
-            }).map(|(_,a)|*a);
-            if let Some(action)=hit { self.action(action) }
+        fn down(&self, event: &NSEvent) {
+            let p = self.convertPoint_fromView(event.locationInWindow(), None);
+            let hit = self
+                .ivars()
+                .hits
+                .borrow()
+                .iter()
+                .find(|(r, _)| {
+                    p.x >= r.origin.x
+                        && p.x < r.origin.x + r.size.width
+                        && p.y >= r.origin.y
+                        && p.y < r.origin.y + r.size.height
+                })
+                .map(|(_, a)| *a);
+            if let Some(action) = hit {
+                self.action(action)
+            }
         }
         #[unsafe(method(rightMouseDown:))]
-        fn menu(&self,_event:&NSEvent){
-            if matches!(self.ivars().state.borrow().screen,Screen::Dot|Screen::Rail) {self.action(Action::Sidebar)}
+        fn menu(&self, _event: &NSEvent) {
+            if matches!(
+                self.ivars().state.borrow().screen,
+                Screen::Dot | Screen::Rail
+            ) {
+                self.action(Action::Sidebar)
+            }
         }
         #[unsafe(method(refreshRail:))]
-        fn refresh(&self,_notification:&NSNotification){
-            if matches!(self.ivars().state.borrow().screen,Screen::Dot|Screen::Rail) {
+        fn refresh(&self, _notification: &NSNotification) {
+            if matches!(
+                self.ivars().state.borrow().screen,
+                Screen::Dot | Screen::Rail
+            ) {
                 self.reload(false)
             }
-            self.layout();
+            self.sync_anim_and_paint();
         }
     }
 );
 
 impl Rail {
+    fn point_in_rail_ui(&self, s: &State, p: NSPoint, canvas_w: f64, canvas_h: f64) -> bool {
+        let center_y = canvas_h * 0.5;
+        let rh = anim::rail_total_height(s);
+        let rail_top = center_y - rh * 0.5 + 24.0;
+        let rail_bottom = center_y + rh * 0.5 - 80.0;
+        let gear_cx = canvas_w - 34.0;
+        let gear_cy = center_y + rh * 0.5 - 39.0;
+
+        if p.x >= canvas_w - 68.0
+            && p.x <= canvas_w
+            && p.y >= rail_top - 10.0
+            && p.y <= rail_bottom + 10.0
+        {
+            return true;
+        }
+        if (p.x - gear_cx).hypot(p.y - gear_cy) <= 25.0 {
+            return true;
+        }
+        if s.open().is_some() {
+            let a = self.ivars().anim.borrow();
+            let y0 = rail_top + a.card_slot_y.value.min(a.card_slot_y.target) - 6.0;
+            let y1 = rail_top + a.card_slot_y.value.max(a.card_slot_y.target) + 94.0;
+            if p.x >= canvas_w - 254.0 && p.x < canvas_w - 68.0 && p.y >= y0 && p.y <= y1 {
+                return true;
+            }
+        }
+        false
+    }
+
     fn pointer(&self, event: &NSEvent) {
         let p = self.convertPoint_fromView(event.locationInWindow(), None);
-        let mut s = self.ivars().state.borrow_mut();
-        match s.screen {
-            Screen::Dot => {
-                s.screen = Screen::Rail;
-            }
-            Screen::Rail => {
-                let (w, h) = draw::size(&s);
-                let hover =
-                    if p.x >= w - 68. && p.y >= 24. && p.y < 24. + s.visible().len() as f64 * 88. {
-                        Some(s.page * PER_PAGE + ((p.y - 24.) / 88.) as usize)
-                    } else if p.x < w - 68. && p.y < h - 80. {
-                        s.hover
-                    } else {
-                        None
-                    };
-                if hover == s.hover {
-                    return;
+        let bounds = self.bounds();
+        let canvas_w = bounds.size.width;
+        let canvas_h = bounds.size.height;
+        let center_y = canvas_h * 0.5;
+
+        let mut state_changed = false;
+        let mut new_hover_target = HoverTarget::None;
+        let mut should_cancel_hide = false;
+        let mut should_delay_hide = false;
+
+        {
+            let mut s = self.ivars().state.borrow_mut();
+            let a = self.ivars().anim.borrow();
+            match s.screen {
+                Screen::Dot => {
+                    let shell_left = canvas_w - a.shell_w.value.max(24.0) - 4.0;
+                    let shell_top = center_y + a.shell_top.value - 14.0;
+                    let shell_bot = center_y + a.shell_top.value + a.shell_h.value + 14.0;
+                    if p.x >= shell_left && p.x <= canvas_w && p.y >= shell_top && p.y <= shell_bot
+                    {
+                        s.screen = Screen::Rail;
+                        state_changed = true;
+                        should_cancel_hide = true;
+                    }
                 }
-                s.hover = hover;
+                Screen::Rail => {
+                    let rh = anim::rail_total_height(&s);
+                    let rail_top = center_y - rh * 0.5 + 24.0;
+                    let slots_h = s.visible().len() as f64 * 88.0;
+                    let rail_bottom = center_y + rh * 0.5 - 80.0;
+                    let gear_cx = canvas_w - 34.0;
+                    let gear_cy = center_y + rh * 0.5 - 39.0;
+                    let over_gear = (p.x - gear_cx).hypot(p.y - gear_cy) <= 24.0;
+
+                    let (hover, inside) = if p.x >= canvas_w - 68.0
+                        && p.x <= canvas_w
+                        && p.y >= rail_top
+                        && p.y < rail_top + slots_h
+                    {
+                        let slot = ((p.y - rail_top) / 88.0) as usize;
+                        (Some(s.page * PER_PAGE + slot), true)
+                    } else if s.open().is_some()
+                        && p.x >= canvas_w - 254.0
+                        && p.x < canvas_w - 68.0
+                        && p.y >= rail_top + a.card_slot_y.value.min(a.card_slot_y.target) - 6.0
+                        && p.y <= rail_top + a.card_slot_y.value.max(a.card_slot_y.target) + 94.0
+                    {
+                        (s.hover, true)
+                    } else if over_gear
+                        || (p.x >= canvas_w - 68.0
+                            && p.x <= canvas_w
+                            && p.y >= rail_top - 12.0
+                            && p.y <= rail_bottom + 12.0)
+                    {
+                        (None, true)
+                    } else {
+                        (None, false)
+                    };
+
+                    if over_gear {
+                        new_hover_target = HoverTarget::Gear;
+                    }
+                    if hover != s.hover {
+                        s.hover = hover;
+                        state_changed = true;
+                    }
+                    if inside {
+                        should_cancel_hide = true;
+                    } else {
+                        should_delay_hide = true;
+                    }
+                }
+                Screen::Sidebar | Screen::Costs | Screen::Edit(_) => {
+                    let ox = canvas_w - 360.0;
+                    let oy = center_y - 272.0;
+                    let lx = p.x - ox;
+                    let ly = p.y - oy;
+                    if (lx - 326.0).hypot(ly - 511.0) <= 24.0 {
+                        new_hover_target = HoverTarget::Gear;
+                    } else if (lx - 326.0).hypot(ly - 51.0) <= 18.0 {
+                        new_hover_target = HoverTarget::Close;
+                    } else if (16.0..=344.0).contains(&lx) && (421.0..=466.0).contains(&ly) {
+                        new_hover_target = HoverTarget::Save;
+                    } else if s.screen == Screen::Costs && (12.0..=348.0).contains(&lx) {
+                        for slot in 0..s.visible().len() {
+                            let ry = 118.0 + slot as f64 * 37.0;
+                            if (ly - ry).abs() <= 18.0 {
+                                new_hover_target = HoverTarget::CostRow(slot);
+                                break;
+                            }
+                        }
+                    }
+                }
             }
-            _ => return,
         }
-        drop(s);
-        self.layout();
+
+        if should_cancel_hide {
+            self.cancel_hide();
+        } else if should_delay_hide {
+            self.delay_hide(0.42);
+        }
+
+        let hover_changed = {
+            let mut a = self.ivars().anim.borrow_mut();
+            if a.hover_target != new_hover_target {
+                a.set_hover_target(new_hover_target);
+                true
+            } else {
+                false
+            }
+        };
+
+        if state_changed {
+            self.sync_anim_and_paint();
+        } else if hover_changed {
+            self.start_or_stop_timer();
+            self.setNeedsDisplay(true);
+        }
     }
+
     fn cancel_hide(&self) {
         unsafe {
             NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(
@@ -163,29 +369,117 @@ impl Rail {
             )
         }
     }
+
     fn delay_hide(&self, seconds: f64) {
         self.cancel_hide();
         let obj: &NSObject = self;
         unsafe { obj.performSelector_withObject_afterDelay(sel!(hideRail:), None, seconds) }
     }
-    fn layout(&self) {
+
+    fn start_or_stop_timer(&self) {
+        if self.ivars().anim.borrow().is_idle() {
+            self.stop_timer();
+            return;
+        }
+        if self.ivars().timer.borrow().is_some() {
+            return;
+        }
+        self.ivars().last_tick.set(Some(Instant::now()));
+        let timer = unsafe {
+            let t = NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(
+                1.0 / 120.0,
+                self,
+                sel!(tickAnim:),
+                None,
+                true,
+            );
+            NSRunLoop::mainRunLoop().addTimer_forMode(&t, NSRunLoopCommonModes);
+            t
+        };
+        *self.ivars().timer.borrow_mut() = Some(timer);
+    }
+
+    fn stop_timer(&self) {
+        if let Some(timer) = self.ivars().timer.borrow_mut().take() {
+            timer.invalidate();
+        }
+        self.ivars().last_tick.set(None);
+    }
+
+    fn sync_window_frame(&self, allow_shrink: bool) {
         let Some(window) = self.window() else { return };
         let Some(screen) = NSScreen::screens(self.mtm()).firstObject() else {
             return;
         };
-        let frame = screen.visibleFrame();
-        let (w, h) = draw::size(&self.ivars().state.borrow());
-        let bounds = rect(
-            frame.origin.x + frame.size.width - w,
-            (frame.origin.y + (frame.size.height - h) * 0.5).round(),
-            w,
-            h,
-        );
-        if window.frame() != bounds {
-            window.setFrame_display(bounds, false)
+        let (need_w, need_h) = self
+            .ivars()
+            .anim
+            .borrow()
+            .required_canvas(&self.ivars().state.borrow());
+        let cur = window.frame();
+        let (w, mut h) = if allow_shrink {
+            (need_w, need_h)
+        } else {
+            (cur.size.width.max(need_w), cur.size.height.max(need_h))
+        };
+        if (h as i64) % 2 != 0 {
+            h += 1.0;
         }
+        let bounds = anchored_frame(screen.visibleFrame(), w, h);
+        let moved = (cur.origin.x - bounds.origin.x).abs() > 0.5
+            || (cur.origin.y - bounds.origin.y).abs() > 0.5
+            || (cur.size.width - bounds.size.width).abs() > 0.5
+            || (cur.size.height - bounds.size.height).abs() > 0.5;
+        if moved {
+            // `display: true` repaints atomically with the frame change so content never jumps.
+            window.setFrame_display(bounds, true);
+        }
+    }
+
+    fn sync_anim_and_paint(&self) {
+        {
+            let s = self.ivars().state.borrow();
+            self.ivars().anim.borrow_mut().sync(&s);
+        }
+        let idle = self.ivars().anim.borrow().is_idle();
+        self.sync_window_frame(idle);
+        self.sync_fields_visual();
+        self.start_or_stop_timer();
         self.setNeedsDisplay(true);
     }
+
+    fn sync_fields_visual(&self) {
+        let fields = self.ivars().fields.borrow();
+        if fields.is_empty() {
+            return;
+        }
+        let bounds = self.bounds();
+        let ox = bounds.size.width - 360.0;
+        let oy = bounds.size.height * 0.5 - 272.0;
+        let a = self.ivars().anim.borrow();
+        let swap = a.settings_swap.value.clamp(0.0, 1.0);
+        let edit_in = if a.settings_prev.is_some() {
+            anim::smoothstep(0.32, 1.0, swap)
+        } else {
+            1.0
+        };
+        let dx = if a.settings_prev.is_some() {
+            a.settings_slide_dir * 10.0 * (1.0 - edit_in)
+        } else {
+            0.0
+        };
+        let alpha = (a.effective_settings_alpha() * edit_in).clamp(0.0, 1.0);
+        for (i, field) in fields.iter().enumerate() {
+            field.setFrame(rect(
+                ox + 169.0 + dx,
+                oy + 76.0 + 30.0 * i as f64,
+                164.0,
+                21.0,
+            ));
+            field.setAlphaValue(alpha);
+        }
+    }
+
     fn reload(&self, close: bool) {
         let mut s = self.ivars().state.borrow_mut();
         match storage::read(&directory()) {
@@ -207,6 +501,7 @@ impl Rail {
             }
         }
     }
+
     fn fields(&self) {
         let data = self.ivars();
         let Some(win) = self.window() else { return };
@@ -227,32 +522,42 @@ impl Rail {
                 return;
             }
         };
+        let bounds = self.bounds();
+        let ox = bounds.size.width - 360.0;
+        let oy = bounds.size.height * 0.5 - 272.0;
         for (i, (_, value)) in values.iter().enumerate() {
             let f = NSTextField::initWithFrame(
                 NSTextField::alloc(self.mtm()),
-                rect(169., 76. + 30. * i as f64, 164., 21.),
+                rect(ox + 169.0, oy + 76.0 + 30.0 * i as f64, 164.0, 21.0),
             );
             f.setEditable(true);
             f.setSelectable(true);
             f.setBezeled(false);
             f.setBordered(false);
             f.setDrawsBackground(false);
-            f.setFont(Some(&NSFont::systemFontOfSize(13.)));
+            f.setFont(Some(&NSFont::systemFontOfSize(13.0)));
             f.setTextColor(Some(&NSColor::whiteColor()));
             f.setUsesSingleLineMode(true);
             f.setStringValue(&NSString::from_str(value));
+            f.setAlphaValue(0.0);
             self.addSubview(&f);
             fields.push(f)
         }
         for i in 0..fields.len() {
             unsafe { fields[i].setNextKeyView(Some(&fields[(i + 1) % fields.len()])) }
         }
+        drop(fields);
+        self.sync_fields_visual();
         win.makeKeyAndOrderFront(None);
-        win.makeFirstResponder(Some(&fields[0]));
+        if let Some(first) = data.fields.borrow().first() {
+            win.makeFirstResponder(Some(first));
+        }
     }
+
     fn action(&self, a: Action) {
         let data = self.ivars();
         if matches!(a, Action::Quit) {
+            self.stop_timer();
             NSApplication::sharedApplication(self.mtm()).terminate(None);
             return;
         }
@@ -334,9 +639,9 @@ impl Rail {
         drop(s);
         if close {
             self.reload(true);
-            self.delay_hide(0.52)
+            self.delay_hide(0.55);
         }
-        self.layout();
+        self.sync_anim_and_paint();
         if rebuild {
             self.fields()
         }
@@ -395,7 +700,7 @@ pub fn launch() {
         window.setAcceptsMouseMovedEvents(true);
         let rail = Rail::alloc(mtm).set_ivars(Data::default());
         let rail: Retained<Rail> =
-            unsafe { msg_send![super(rail),initWithFrame:rect(0.,0.,68.,374.)] };
+            unsafe { msg_send![super(rail), initWithFrame:rect(0.,0.,68.,374.)] };
         window.setContentView(Some(&rail));
         let opts = NSTrackingAreaOptions::ActiveAlways
             | NSTrackingAreaOptions::InVisibleRect
@@ -438,7 +743,7 @@ pub fn launch() {
                 );
         }
         rail.reload(true);
-        rail.layout();
+        rail.sync_anim_and_paint();
         window.orderFrontRegardless();
         rail.delay_hide(3.0);
         (app, window)

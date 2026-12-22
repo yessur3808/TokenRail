@@ -1,3 +1,5 @@
+#[cfg(any(test, target_os = "macos"))]
+mod anim;
 #[cfg(target_os = "macos")]
 mod mac;
 mod model;

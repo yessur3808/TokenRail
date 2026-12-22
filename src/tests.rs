@@ -1,4 +1,5 @@
 use crate::{
+    anim::{Anim, HoverTarget, resting_size},
     model::*,
     state::*,
     storage,
@@ -221,4 +222,195 @@ fn devin_uses_snapshots_and_excludes_old_dates() {
     assert_eq!(db.live[0].days.len(), 1);
     assert_eq!(db.live[0].summary(20000, Period::Today).percent(), "70%");
     assert!(db.devin(20000, &report, -1., 1.).is_err());
+}
+
+#[test]
+fn shell_morphs_smoothly_and_settles_to_idle() {
+    let mut s = State::load(Store::default(), 100);
+    let mut a = Anim::at_dot();
+    assert!(a.is_idle());
+    assert_eq!(a.shell_w.value, 19.0);
+
+    // Dot -> Rail
+    s.screen = Screen::Rail;
+    a.sync(&s);
+    assert!(!a.is_idle());
+    assert_eq!(a.required_canvas(&s), (68.0, 374.0));
+
+    let mut mid_widths = Vec::new();
+    for step in 0..90 {
+        let active = a.step(1.0 / 120.0);
+        if step == 10 || step == 20 {
+            mid_widths.push(a.shell_w.value);
+        }
+        let (_, ch) = a.required_canvas(&s);
+        assert_eq!(ch as i64 % 2, 0);
+        if !active {
+            break;
+        }
+    }
+    assert!(mid_widths[0] > 20.0 && mid_widths[0] < 67.0);
+    assert!(mid_widths[1] > mid_widths[0]);
+    assert!(a.is_idle());
+    assert_eq!(a.shell_w.value, 68.0);
+    assert_eq!(a.effective_rail_alpha(), 1.0);
+    assert_eq!(a.effective_dot_alpha(), 0.0);
+
+    // Rail -> Settings
+    s.screen = Screen::Sidebar;
+    a.sync(&s);
+    assert!(!a.is_idle());
+    assert_eq!(a.required_canvas(&s), (360.0, 544.0));
+    a.step(0.05);
+    assert!(a.shell_w.value > 70.0 && a.shell_w.value < 355.0);
+    // Settings content stays hidden until container expands past geometric threshold
+    assert!(a.effective_settings_alpha() < 0.25);
+
+    for _ in 0..120 {
+        if !a.step(1.0 / 120.0) {
+            break;
+        }
+    }
+    assert!(a.is_idle());
+    assert_eq!(a.shell_w.value, 360.0);
+    assert_eq!(a.effective_settings_alpha(), 1.0);
+
+    // Settings -> Dot minimize and mid-flight interrupt back to Rail
+    s.screen = Screen::Dot;
+    a.sync(&s);
+    for _ in 0..12 {
+        a.step(1.0 / 120.0);
+    }
+    let mid_collapse = a.shell_w.value;
+    assert!(mid_collapse < 355.0 && mid_collapse > 25.0);
+
+    // Interrupt collapse mid-flight back to Rail
+    s.screen = Screen::Rail;
+    a.sync(&s);
+    for _ in 0..140 {
+        if !a.step(1.0 / 120.0) {
+            break;
+        }
+    }
+    assert!(a.is_idle());
+    assert_eq!(a.shell_w.value, 68.0);
+    assert_eq!(a.required_canvas(&s), resting_size(&s));
+}
+
+#[test]
+fn hover_card_glides_between_slots_and_clears_when_closed() {
+    let mut s = State::load(Store::default(), 100);
+    let mut a = Anim::at_dot();
+    s.screen = Screen::Rail;
+    a.sync(&s);
+    for _ in 0..120 {
+        if !a.step(1.0 / 120.0) {
+            break;
+        }
+    }
+
+    // Hover slot 0: snaps slot_y to 0 and slides card open
+    s.hover = Some(0);
+    a.sync(&s);
+    assert_eq!(a.card_slot_y.value, 0.0);
+    assert_eq!(a.card_curr, Some(0));
+    for _ in 0..100 {
+        if !a.step(1.0 / 120.0) {
+            break;
+        }
+    }
+    assert!(a.is_idle());
+    assert_eq!(a.card_open.value, 1.0);
+
+    // Move hover to slot 2: glides smoothly vertically and crossfades content
+    s.hover = Some(2);
+    a.sync(&s);
+    assert_eq!(a.card_prev, Some(0));
+    assert_eq!(a.card_curr, Some(2));
+    assert_eq!(a.card_swap.value, 0.0);
+    a.step(0.06);
+    assert!(a.card_slot_y.value > 10.0 && a.card_slot_y.value < 170.0);
+    assert!(a.card_swap.value > 0.0 && a.card_swap.value < 1.0);
+
+    for _ in 0..120 {
+        if !a.step(1.0 / 120.0) {
+            break;
+        }
+    }
+    assert!(a.is_idle());
+    assert_eq!(a.card_slot_y.value, 176.0);
+    assert_eq!(a.card_prev, None);
+
+    // Unhover: smoothly retracts and clears card_curr once settled
+    s.hover = None;
+    a.sync(&s);
+    a.step(0.05);
+    assert!(a.card_open.value > 0.0 && a.card_open.value < 1.0);
+    assert_eq!(a.card_curr, Some(2));
+
+    for _ in 0..120 {
+        if !a.step(1.0 / 120.0) {
+            break;
+        }
+    }
+    assert!(a.is_idle());
+    assert_eq!(a.card_open.value, 0.0);
+    assert_eq!(a.card_curr, None);
+}
+
+#[test]
+fn settings_segments_and_tabs_animate_smoothly() {
+    let mut s = State::load(Store::default(), 100);
+    let mut a = Anim::at_dot();
+    s.screen = Screen::Sidebar;
+    a.sync(&s);
+    for _ in 0..120 {
+        if !a.step(1.0 / 120.0) {
+            break;
+        }
+    }
+    assert!(a.is_idle());
+    assert_eq!(a.seg_pos[2].value, 0.0);
+
+    // Switch Period from Today (0) to Month (2)
+    s.db.settings.period = Period::Month;
+    a.sync(&s);
+    a.step(0.06);
+    assert!(a.seg_pos[2].value > 0.1 && a.seg_pos[2].value < 1.9);
+
+    // Switch tab Sidebar -> Costs
+    s.screen = Screen::Costs;
+    a.sync(&s);
+    assert_eq!(a.settings_prev, Some(Screen::Sidebar));
+    assert_eq!(a.settings_curr, Screen::Costs);
+    a.step(0.06);
+    assert!(a.costs_tab_t.value > 0.05 && a.costs_tab_t.value < 0.95);
+
+    for _ in 0..120 {
+        if !a.step(1.0 / 120.0) {
+            break;
+        }
+    }
+    assert!(a.is_idle());
+    assert_eq!(a.seg_pos[2].value, 2.0);
+    assert_eq!(a.costs_tab_t.value, 1.0);
+    assert_eq!(a.settings_prev, None);
+
+    // Interactive hover micro-states animate and settle cleanly
+    for target in [
+        HoverTarget::Gear,
+        HoverTarget::Close,
+        HoverTarget::Save,
+        HoverTarget::CostRow(1),
+        HoverTarget::None,
+    ] {
+        a.set_hover_target(target);
+        assert_eq!(a.hover_target, target);
+        for _ in 0..80 {
+            if !a.step(1.0 / 120.0) {
+                break;
+            }
+        }
+        assert!(a.is_idle());
+    }
 }
