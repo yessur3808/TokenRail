@@ -1,5 +1,6 @@
 use crate::{
     anim::{Anim, HoverTarget, resting_size},
+    capture::{handle_http_connection, parse_iso_day, sync_roots},
     model::*,
     state::*,
     storage,
@@ -7,7 +8,11 @@ use crate::{
     usage::{Usage, parse},
 };
 use serde_json::json;
-use std::path::Path;
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    path::Path,
+};
 
 #[test]
 fn recording_matches_today() {
@@ -404,6 +409,7 @@ fn settings_segments_and_tabs_animate_smoothly() {
         HoverTarget::Close,
         HoverTarget::Save,
         HoverTarget::Currency,
+        HoverTarget::AutoCapture,
         HoverTarget::Update,
         HoverTarget::CostRow(1),
         HoverTarget::None,
@@ -531,4 +537,243 @@ fn updater_parses_versions_releases_checksums_and_bundle_paths() {
         detect_app_bundle(Path::new("/usr/local/bin/tokenrail")),
         None
     );
+}
+
+#[test]
+fn telemetry_cache_savings_sparkline_and_tok_per_sec() {
+    // Ollama eval_duration (ns) -> tok/s + call counting
+    let (_, ollama) = parse(
+        &json!({
+            "model": "ollama/llama3",
+            "prompt_eval_count": 500,
+            "eval_count": 200,
+            "eval_duration": 4_000_000_000u64
+        }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ollama.calls, 1);
+    assert_eq!(ollama.timed_tokens, 200);
+    assert_eq!(ollama.eval_ms, 4000);
+
+    let mut local_m = Model::new("ollama/llama3".into());
+    local_m.days.insert(200, ollama);
+    let ls = local_m.summary(200, Period::Today);
+    assert!((ls.tok_per_sec().unwrap() - 50.0).abs() < 0.01);
+    assert_eq!(
+        ls.card_caption(Settings::default(), Period::Today, 0.5),
+        "50 tok/s · 1 calls"
+    );
+
+    // llama.cpp timings + OpenAI reasoning tokens
+    let (_, o3) = parse(
+        &json!({
+            "model": "o3-mini",
+            "usage": {
+                "prompt_tokens": 100_000,
+                "completion_tokens": 20_000,
+                "prompt_tokens_details": {"cached_tokens": 60_000},
+                "completion_tokens_details": {"reasoning_tokens": 12_000}
+            }
+        }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(o3.input, 40_000);
+    assert_eq!(o3.cached, 60_000);
+    assert_eq!(o3.reasoning, 12_000);
+    assert_eq!(o3.calls, 1);
+
+    let mut cloud = Model::new("o3-mini".into());
+    cloud.daily = 5.0;
+    cloud.rates = [10.0, 30.0, 1.0, 12.5];
+    cloud.days.insert(200, o3);
+    for ago in 1..=6 {
+        cloud.days.insert(
+            200 - ago,
+            Usage {
+                input: 20_000,
+                output: 5_000,
+                calls: 1,
+                ..Usage::default()
+            },
+        );
+    }
+    let cs = cloud.summary(200, Period::Today);
+    assert!((cs.cache_hit_rate().unwrap() - 0.6).abs() < 1e-6);
+    assert!((cs.cache_saved - 0.54).abs() < 1e-6);
+    assert!((cs.reasoning_share().unwrap() - 0.6).abs() < 1e-6);
+    assert_eq!(
+        cs.card_caption(Settings::default(), Period::Today, 0.5),
+        "60% cached · saved €0.54"
+    );
+
+    let bars = cloud.sparkline(200);
+    assert_eq!(bars[6], 1.0);
+    assert!(bars[0] > 0.0 && bars[0] < 1.0);
+    assert!(cloud.trend_vs_week(200).unwrap() > 1.0);
+    assert!(cs.projected_daily_spend(0.25).unwrap() > 4.0);
+    let dp = storage::day_progress();
+    assert!((0.0..=1.0).contains(&dp));
+    let mut agg = Summary::default();
+    agg.add(ls);
+    agg.add(cs);
+    assert_eq!(agg.calls, 2);
+}
+
+#[test]
+fn local_agent_capture_is_incremental_and_deduplicated() {
+    let base = std::env::temp_dir().join(format!("tokenrail-capture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let store_dir = base.join("store");
+    let claude_dir = base.join("claude/proj");
+    let codex_dir = base.join("codex/2026/12/22");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    std::fs::create_dir_all(&codex_dir).unwrap();
+
+    let today_day = storage::today();
+    let ts = "2026-12-22T06:00:00.000Z";
+    let expected_day = parse_iso_day(ts).unwrap();
+
+    // Claude Code JSONL with streaming duplicate message.id (should collapse to final output=120)
+    let claude_file = claude_dir.join("session.jsonl");
+    std::fs::write(
+        &claude_file,
+        concat!(
+            r#"{"type":"assistant","timestamp":"2026-12-22T06:00:00.000Z","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":500,"output_tokens":10,"cache_read_input_tokens":2000,"cache_creation_input_tokens":100}}}"#,
+            "\n",
+            r#"{"type":"assistant","timestamp":"2026-12-22T06:00:00.000Z","message":{"id":"msg_1","model":"claude-sonnet-4-6","usage":{"input_tokens":500,"output_tokens":120,"cache_read_input_tokens":2000,"cache_creation_input_tokens":100,"output_tokens_details":{"thinking_tokens":40}}}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    // Codex CLI JSONL with model metadata + duplicate token_count event (same total_tokens)
+    let codex_file = codex_dir.join("rollout.jsonl");
+    std::fs::write(
+        &codex_file,
+        concat!(
+            r#"{"type":"session_meta","timestamp":"2026-12-22T06:00:00.000Z","payload":{"base_instructions":{"provenance":{"model":"gpt-5.4-codex"}}}}"#,
+            "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-22T06:00:00.000Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":1000},"last_token_usage":{"input_tokens":800,"cached_input_tokens":300,"cache_write_input_tokens":0,"output_tokens":200,"reasoning_output_tokens":50}}}}"#,
+            "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-22T06:00:00.000Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":1000},"last_token_usage":{"input_tokens":800,"cached_input_tokens":300,"cache_write_input_tokens":0,"output_tokens":200,"reasoning_output_tokens":50}}}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let first = sync_roots(
+        &store_dir,
+        Some(&claude_dir),
+        Some(&codex_dir),
+        expected_day,
+    )
+    .unwrap();
+    assert_eq!(first.events, 2);
+    assert_eq!(first.files_scanned, 2);
+
+    // Re-running sync with unchanged files imports zero duplicates
+    let second = sync_roots(
+        &store_dir,
+        Some(&claude_dir),
+        Some(&codex_dir),
+        expected_day,
+    )
+    .unwrap();
+    assert_eq!(second.events, 0);
+    assert_eq!(second.files_scanned, 0);
+
+    // Appending one new Codex turn imports only the incremental delta
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&codex_file)
+        .unwrap();
+    writeln!(
+        f,
+        r#"{{"type":"event_msg","timestamp":"2026-12-22T06:05:00.000Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"total_tokens":1500}},"last_token_usage":{{"input_tokens":400,"cached_input_tokens":100,"cache_write_input_tokens":0,"output_tokens":100,"reasoning_output_tokens":0}}}}}}}}"#
+    )
+    .unwrap();
+    drop(f);
+
+    let third = sync_roots(
+        &store_dir,
+        Some(&claude_dir),
+        Some(&codex_dir),
+        expected_day,
+    )
+    .unwrap();
+    assert_eq!(third.events, 1);
+    assert_eq!(third.tokens, 500);
+
+    let db = storage::read(&store_dir).unwrap();
+    let claude = db
+        .live
+        .iter()
+        .find(|m| m.name == "claude-sonnet-4-6")
+        .unwrap();
+    let cs = claude.summary(expected_day, Period::Today);
+    assert_eq!(cs.calls, 1);
+    assert_eq!(cs.input, 500);
+    assert_eq!(cs.cached, 2000);
+    assert_eq!(cs.write, 100);
+    assert_eq!(cs.output, 120);
+    assert_eq!(cs.reasoning, 40);
+
+    let codex = db.live.iter().find(|m| m.name == "gpt-5.4-codex").unwrap();
+    let xs = codex.summary(expected_day, Period::Today);
+    assert_eq!(xs.calls, 2);
+    assert_eq!(xs.input, 800); // (800-300) + (400-100)
+    assert_eq!(xs.cached, 400);
+    assert_eq!(xs.output, 300);
+    assert_eq!(xs.reasoning, 50);
+
+    let _ = today_day;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn localhost_http_collector_records_and_reports_status() {
+    let dir = std::env::temp_dir().join(format!("tokenrail-http-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let serve_dir = dir.clone();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            handle_http_connection(&mut stream, &serve_dir);
+        }
+    });
+
+    // 1. POST /record with Ollama timing payload
+    let body = r#"{"model":"qwen2.5-coder","prompt_eval_count":600,"eval_count":150,"eval_duration":3000000000}"#;
+    let mut client = TcpStream::connect(addr).unwrap();
+    write!(
+        client,
+        "POST /record HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    )
+    .unwrap();
+    let mut resp = String::new();
+    client.read_to_string(&mut resp).unwrap();
+    assert!(resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(resp.contains("\"tokens\":750"));
+
+    // 2. GET /status returns recorded telemetry
+    let mut client2 = TcpStream::connect(addr).unwrap();
+    write!(client2, "GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+    let mut resp2 = String::new();
+    client2.read_to_string(&mut resp2).unwrap();
+    assert!(resp2.starts_with("HTTP/1.1 200 OK"));
+    assert!(resp2.contains("qwen2.5-coder"));
+    assert!(resp2.contains("\"calls\":1"));
+    assert!(resp2.contains("\"tok_per_sec\":50.0"));
+
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }

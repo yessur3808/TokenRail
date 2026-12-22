@@ -13,6 +13,7 @@ const DIM: u32 = 0xa4a5ab;
 const MUTE: u32 = 0x77797f;
 const LINE: u32 = 0x222326;
 const MINT: u32 = 0x5af7cc;
+const AMBER: u32 = 0xffc456;
 const RED: u32 = 0xff6477;
 const PURPLE: u32 = 0xb48aff;
 
@@ -224,12 +225,20 @@ fn provider(name: &str) -> (&'static str, u32) {
             PURPLE,
         ),
         (&["claude", "anthropic"], "claude", RED),
-        (&["gemini", "gemma"], "gemini", 0x6ba6ff),
+        (&["gemini", "gemma", "antigravity"], "gemini", 0x6ba6ff),
         (&["devin"], "devin", 0x72dcff),
         (&["deepseek"], "deepseek", 0x598cff),
         (&["kimi", "moonshot"], "kimi", 0xffae54),
         (&["decider", "perplexity", "sonar"], "perplexity", MINT),
-        (&["ollama", "llama"], "ollama", 0xb8ed76),
+        (
+            &["ollama", "llama", "lmstudio", "vllm", "mlx", "local"],
+            "ollama",
+            0xb8ed76,
+        ),
+        (&["grok", "xai"], "", 0xe6e8ee),
+        (&["qwen"], "", 0x7c6cff),
+        (&["mistral", "codestral"], "", 0xff8a3d),
+        (&["cursor", "windsurf"], "", 0x6ee7ff),
     ] {
         if terms.iter().any(|t| n.contains(t)) {
             return (id, c);
@@ -403,6 +412,33 @@ fn disclosure_chevron(x: f64, y: f64, t: f64, alpha: f64) {
     p.fill();
 }
 
+/// Tiny 7-bar hairline sparkline showing the last 7 days' relative activity.
+fn sparkline_bars(x: f64, y_bottom: f64, bars: [f64; 7], c: u32, alpha: f64) {
+    if alpha <= 0.004 || bars.iter().all(|&v| v <= 0.0) {
+        return;
+    }
+    let max_h = 12.0;
+    for (i, v) in bars.iter().enumerate() {
+        let h = (2.0 + v.clamp(0.0, 1.0) * (max_h - 2.0)).round();
+        let bx = x + i as f64 * 3.0;
+        let bar_a = if i == 6 { 0.95 } else { 0.36 };
+        rounded_a(rect(bx, y_bottom - h, 2.0, h), 1.0, c, alpha * bar_a);
+    }
+}
+
+/// Compact sliding pill switch for settings toggles.
+fn toggle_switch(x: f64, y: f64, t: f64, alpha: f64) {
+    if alpha <= 0.004 {
+        return;
+    }
+    let t = t.clamp(0.0, 1.0);
+    let track_col = lerp_color(0x25272b, MINT, t);
+    rounded_a(rect(x, y, 34.0, 18.0), 9.0, track_col, alpha);
+    let knob_x = x + 9.0 + t * 16.0;
+    let knob_col = lerp_color(0xd8dae0, INK, t * 0.75);
+    circle_a(knob_x, y + 9.0, 6.5, knob_col, alpha);
+}
+
 pub struct Canvas<'a> {
     pub icons: &'a mut Icons,
     pub hits: &'a mut Vec<(NSRect, Action)>,
@@ -441,11 +477,23 @@ impl Canvas<'_> {
         color_a(INK, 1.0).setFill();
         shell.fill();
 
-        // 3. Collapsed white dot indicator
+        // 3. Collapsed edge dot indicator (subtly tinted amber >=80%, red >=100%)
         let dot_a = a.effective_dot_alpha();
         if dot_a > 0.004 {
+            let max_frac =
+                s.db.models()
+                    .iter()
+                    .map(|m| m.summary(s.day, s.db.settings.period).fraction())
+                    .fold(0.0_f64, f64::max);
+            let dot_col = if max_frac >= 1.0 {
+                RED
+            } else if max_frac >= 0.8 {
+                AMBER
+            } else {
+                WHITE
+            };
             let dot_r = 2.3 * (0.65 + 0.35 * dot_a);
-            circle_a(right - 9.0, center_y, dot_r, WHITE, dot_a);
+            circle_a(right - 9.0, center_y, dot_r, dot_col, dot_a);
         }
 
         // 4. Rail contents (clipped cleanly to the morphing shell)
@@ -619,10 +667,10 @@ impl Canvas<'_> {
             0.0
         };
 
-        left_a(&m.name, ox + 18.0, y + 20.0, 12.0, WHITE, alpha, 134.0);
-        pin(ox + 168.0, y + 20.0, pin_t, c, alpha);
+        left_a(&m.name, ox + 18.0, y + 17.0, 12.0, WHITE, alpha, 134.0);
+        pin(ox + 168.0, y + 17.0, pin_t, c, alpha);
         if interactive {
-            self.hit(rect(ox + 147.0, y, 39.0, 40.0), Action::Pin(idx));
+            self.hit(rect(ox + 147.0, y, 39.0, 38.0), Action::Pin(idx));
         }
 
         let token = (prefs.display == Display::Tokens || summary.budget == 0.0)
@@ -652,8 +700,21 @@ impl Canvas<'_> {
         .enumerate()
         {
             let col = ox + 18.0 + j as f64 * 85.0;
-            left_a(value, col, y + 47.0, 17.0, WHITE, alpha, 83.0);
-            left_a(desc, col, y + 68.0, 11.0, DIM, alpha, 80.0);
+            left_a(value, col, y + 41.0, 17.0, WHITE, alpha, 83.0);
+            left_a(desc, col, y + 59.0, 10.5, DIM, alpha, 80.0);
+        }
+
+        // High-signal single-line telemetry caption (tok/s, cache savings, burn pace, reasoning, calls)
+        let caption = summary.card_caption(prefs, prefs.period, storage::day_progress());
+        if !caption.is_empty() {
+            let cap_col = if caption.contains("tok/s") || caption.contains("saved") {
+                MINT
+            } else if caption.starts_with("Pace ") {
+                AMBER
+            } else {
+                MUTE
+            };
+            left_a(&caption, ox + 18.0, y + 76.0, 9.5, cap_col, alpha, 158.0);
         }
     }
 
@@ -958,7 +1019,7 @@ impl Canvas<'_> {
                 self.segment(
                     ox,
                     oy,
-                    90.0,
+                    84.0,
                     "Show on the rings",
                     &["Percent", &money_seg, "Tokens"],
                     a.seg_pos[0].value,
@@ -969,7 +1030,7 @@ impl Canvas<'_> {
                 self.segment(
                     ox,
                     oy,
-                    166.0,
+                    152.0,
                     "Usage data",
                     &["Demo", "Manual", "Live feed"],
                     a.seg_pos[1].value,
@@ -980,7 +1041,7 @@ impl Canvas<'_> {
                 self.segment(
                     ox,
                     oy,
-                    242.0,
+                    220.0,
                     "Period",
                     &["Today", "Last 7 days", "Last 30 days"],
                     a.seg_pos[2].value,
@@ -988,22 +1049,52 @@ impl Canvas<'_> {
                     alpha,
                     interactive,
                 );
-                let (l1, l2) = match prefs.source {
-                    Source::Demo => (
-                        "Sample usage with example rates. Each ring",
-                        "shows the share of its model’s budget used.",
-                    ),
-                    Source::Manual => (
-                        "Add a model under Token costs and enter",
-                        "today’s counts or charges. Limits reset daily.",
-                    ),
-                    Source::Live => (
-                        "Send usage with tokenrail record. Set rates",
-                        "and daily limits for each model in Token costs.",
-                    ),
+
+                // Opt-in zero-polling local agent log capture toggle (Claude Code + Codex CLI)
+                let cap_hov = a.capture_hover.value.clamp(0.0, 1.0);
+                if cap_hov > 0.01 {
+                    rounded_a(
+                        rect(ox + 14.0, oy + 286.0, 332.0, 30.0),
+                        9.0,
+                        0x17191d,
+                        alpha * cap_hov,
+                    );
+                }
+                left_a(
+                    "Auto-capture",
+                    ox + 20.0,
+                    oy + 301.0,
+                    12.0,
+                    WHITE,
+                    alpha,
+                    95.0,
+                );
+                left_a(
+                    "Claude Code · Codex",
+                    ox + 106.0,
+                    oy + 301.0,
+                    11.0,
+                    MUTE,
+                    alpha,
+                    190.0,
+                );
+                toggle_switch(ox + 306.0, oy + 292.0, a.auto_capture_t.value, alpha);
+                if interactive {
+                    self.hit(
+                        rect(ox + 14.0, oy + 285.0, 332.0, 32.0),
+                        Action::AutoCapture,
+                    );
+                }
+
+                let hint = match prefs.source {
+                    Source::Demo => "Sample usage with example rates & cache savings.",
+                    Source::Manual => "Add models in Token costs and enter daily counts.",
+                    Source::Live if prefs.auto_capture => {
+                        "Imports local Claude/Codex logs on open + record/serve."
+                    }
+                    Source::Live => "Use tokenrail record, serve, or enable Auto-capture.",
                 };
-                left_a(l1, ox + 20.0, oy + 313.0, 12.0, DIM, alpha, 320.0);
-                left_a(l2, ox + 20.0, oy + 329.0, 12.0, DIM, alpha, 320.0);
+                left_a(hint, ox + 20.0, oy + 328.0, 11.0, DIM, alpha, 320.0);
                 let cur_hov = a.currency_hover.value.clamp(0.0, 1.0);
                 if cur_hov > 0.01 {
                     rounded_a(
@@ -1215,29 +1306,37 @@ impl Canvas<'_> {
         let detail_a = alpha * detail_t;
 
         left_a("Model", ox + 20.0, oy + 88.0, 11.0, MUTE, alpha, 90.0);
-        let columns = [ox + 207.0, ox + 273.0, ox + 340.0];
+        let columns = [ox + 214.0, ox + 277.0, ox + 340.0];
         if summary_a > 0.004 {
             for (label, x) in ["Used", "Spent", "Left"].iter().zip(columns) {
-                right_a(label, x, oy + 88.0, 11.0, MUTE, summary_a, 62.0)
+                right_a(label, x, oy + 88.0, 11.0, MUTE, summary_a, 58.0)
             }
         }
         if detail_a > 0.004 {
             for (label, x) in ["Tokens", "In / 1M", "Out / 1M"].iter().zip(columns) {
-                right_a(label, x, oy + 88.0, 11.0, MUTE, detail_a, 62.0)
+                right_a(label, x, oy + 88.0, 11.0, MUTE, detail_a, 58.0)
             }
         }
 
         let mut total = Summary::default();
         let mut token_only = false;
         let mut money_only = false;
+        let mut trend_today = 0.0;
+        let mut trend_week_avg = 0.0;
         for m in models {
             let sum = m.summary(s.day, prefs.period);
-            total.tokens += sum.tokens;
-            total.cap += sum.cap;
-            total.spent += sum.spent;
-            total.budget += sum.budget;
+            total.add(sum);
             token_only |= sum.budget == 0.0;
             money_only |= sum.budget > 0.0;
+            if let Some(rel) = m.trend_vs_week(s.day) {
+                let w = if m.daily > 0.0 || sum.spent > 0.0 {
+                    sum.spent.max(0.01)
+                } else {
+                    (sum.tokens as f64).max(1.0)
+                };
+                trend_today += rel * w;
+                trend_week_avg += w;
+            }
         }
 
         let page_t = a.page_swap.value.clamp(0.0, 1.0);
@@ -1259,20 +1358,19 @@ impl Canvas<'_> {
             }
             self.icons
                 .draw(&m.name, ox + 28.0 + row_dx, y, 15.0, row_alpha);
-            left_a(
-                &m.name,
-                ox + 43.0 + row_dx,
-                y,
-                12.0,
-                WHITE,
+            left_a(&m.name, ox + 43.0 + row_dx, y, 12.0, WHITE, row_alpha, 92.0);
+            sparkline_bars(
+                ox + 139.0 + row_dx,
+                y + 6.0,
+                m.sparkline(s.day),
+                provider(&m.name).1,
                 row_alpha,
-                103.0,
             );
 
             if summary_a > 0.004 {
                 let values = [sum.percent(), prefs.money(sum.spent), sum.left(prefs)];
                 for (value, x) in values.iter().zip(columns) {
-                    right_a(value, x + row_dx, y, 12.0, WHITE, summary_a * page_t, 62.0)
+                    right_a(value, x + row_dx, y, 12.0, WHITE, summary_a * page_t, 58.0)
                 }
             }
             if detail_a > 0.004 {
@@ -1282,7 +1380,7 @@ impl Canvas<'_> {
                     m.rates[1].to_string(),
                 ];
                 for (value, x) in values.iter().zip(columns) {
-                    right_a(value, x + row_dx, y, 12.0, WHITE, detail_a * page_t, 62.0)
+                    right_a(value, x + row_dx, y, 12.0, WHITE, detail_a * page_t, 58.0)
                 }
             }
             if interactive {
@@ -1316,15 +1414,25 @@ impl Canvas<'_> {
 
         line_a(ox + 20.0, oy + 213.0, 320.0, alpha);
         if detail_a > 0.004 {
-            left_a(
-                "Select a model to see its cache rates.",
-                ox + 20.0,
-                oy + 237.0,
-                12.0,
-                DIM,
-                detail_a,
-                320.0,
-            );
+            let split = if total.reasoning > 0 {
+                format!(
+                    "In {} · Out {} · Cache {} · Think {}",
+                    compact(total.input),
+                    compact(total.output),
+                    compact(total.cached),
+                    compact(total.reasoning)
+                )
+            } else if total.tokens > 0 {
+                format!(
+                    "In {} · Out {} · Cache {}",
+                    compact(total.input),
+                    compact(total.output),
+                    compact(total.cached)
+                )
+            } else {
+                "Select a model to see its cache rates.".to_string()
+            };
+            left_a(&split, ox + 20.0, oy + 237.0, 11.5, DIM, detail_a, 320.0);
         }
         if summary_a > 0.004 {
             left_a(
@@ -1343,16 +1451,59 @@ impl Canvas<'_> {
                 values[2] = "—".into()
             }
             for (value, x) in values.iter().zip(columns) {
-                right_a(value, x, oy + 237.0, 13.0, WHITE, summary_a, 64.0)
+                right_a(value, x, oy + 237.0, 13.0, WHITE, summary_a, 60.0)
             }
         }
 
-        let label = match prefs.source {
-            Source::Demo => "Demo estimates use example rates.",
-            Source::Live => "Set prices for each model. Rates start at zero.",
-            Source::Manual => "Select a model to edit today's usage and rates.",
+        // High-signal insight line: cache savings, daily burn pace, or local speed
+        let day_prog = storage::day_progress();
+        let (insight_text, insight_col) = if let Some(hit) = total.cache_hit_rate() {
+            let pct = (hit * 100.0).round() as u64;
+            if total.cache_saved >= 0.005 {
+                let mut msg = format!("{pct}% cached · saved {}", prefs.money(total.cache_saved));
+                if prefs.period == Period::Today
+                    && total.budget > 0.0
+                    && let Some(pace) = total.projected_daily_spend(day_prog)
+                    && pace > total.budget * 0.85
+                {
+                    msg.push_str(&format!(" · Pace {}/d", prefs.money(pace)));
+                }
+                (msg, MINT)
+            } else {
+                (format!("{pct}% prompt cache hit rate"), MINT)
+            }
+        } else if prefs.period == Period::Today
+            && total.budget > 0.0
+            && let Some(pace) = total.projected_daily_spend(day_prog)
+            && pace > total.budget * 0.85
+        {
+            (
+                format!(
+                    "Burn pace: {}/day vs {} cap",
+                    prefs.money(pace),
+                    prefs.money(total.budget)
+                ),
+                AMBER,
+            )
+        } else if let Some(tps) = total.tok_per_sec() {
+            (format!("Local inference speed: {tps:.0} tok/s"), MINT)
+        } else {
+            let fallback = match prefs.source {
+                Source::Demo => "Demo estimates use example rates.",
+                Source::Live => "Set prices for each model. Rates start at zero.",
+                Source::Manual => "Select a model to edit today's usage and rates.",
+            };
+            (fallback.to_string(), DIM)
         };
-        left_a(label, ox + 20.0, oy + 268.0, 11.0, DIM, alpha, 320.0);
+        left_a(
+            &insight_text,
+            ox + 20.0,
+            oy + 268.0,
+            11.0,
+            insight_col,
+            alpha,
+            320.0,
+        );
         line_a(ox + 20.0, oy + 291.0, 320.0, alpha);
 
         disclosure_chevron(ox + 24.0, oy + 314.0, detail_t, alpha);
@@ -1401,19 +1552,32 @@ impl Canvas<'_> {
 
         if s.error.is_empty() && !models.is_empty() {
             let tokens = compact(total.tokens);
-            left_a(
-                &format!(
-                    "{tokens} tokens   ·   {} day{}",
+            let mut footer = format!("{tokens} tokens");
+            if total.calls > 0 {
+                footer.push_str(&format!("  ·  {} calls", total.calls));
+                if let Some(tps) = total.tok_per_sec() {
+                    footer.push_str(&format!("  ·  {tps:.0} tok/s"));
+                } else if total.spent > 0.0 {
+                    footer.push_str(&format!(
+                        "  ·  {}/call",
+                        prefs.money(total.spent / total.calls as f64)
+                    ));
+                }
+            } else {
+                footer.push_str(&format!(
+                    "  ·  {} day{}",
                     prefs.period.days(),
                     if prefs.period.days() == 1 { "" } else { "s" }
-                ),
-                ox + 20.0,
-                oy + 396.0,
-                11.0,
-                DIM,
-                alpha,
-                320.0,
-            );
+                ));
+            }
+            if prefs.period == Period::Today && trend_week_avg > 0.0 {
+                let pct = ((trend_today / trend_week_avg) * 100.0).round() as i64;
+                if pct != 0 {
+                    let sign = if pct > 0 { "+" } else { "" };
+                    footer.push_str(&format!("  ·  {sign}{pct}% vs 7d"));
+                }
+            }
+            left_a(&footer, ox + 20.0, oy + 396.0, 11.0, DIM, alpha, 320.0);
         }
     }
 }

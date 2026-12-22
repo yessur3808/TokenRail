@@ -15,6 +15,28 @@ pub fn today() -> i32 {
         (now + local.tm_gmtoff).div_euclid(86400) as i32
     }
 }
+
+/// Converts a Unix timestamp (seconds since epoch) to the local calendar day ordinal.
+pub fn day_from_unix(secs: i64) -> i32 {
+    unsafe {
+        let t = secs as libc::time_t;
+        let mut local = std::mem::zeroed();
+        libc::localtime_r(&t, &mut local);
+        (secs + local.tm_gmtoff).div_euclid(86400) as i32
+    }
+}
+
+/// Fraction of the current local day elapsed (`0.0..=1.0`), used for daily burn-rate pace.
+#[cfg(any(test, target_os = "macos"))]
+pub fn day_progress() -> f64 {
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut local = std::mem::zeroed();
+        libc::localtime_r(&now, &mut local);
+        let secs = local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec;
+        (secs as f64 / 86400.0).clamp(0.0, 1.0)
+    }
+}
 pub fn directory() -> PathBuf {
     std::env::var_os("TOKENRAIL_HOME")
         .map(PathBuf::from)

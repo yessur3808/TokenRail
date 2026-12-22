@@ -111,6 +111,7 @@ pub enum HoverTarget {
     Close,
     Save,
     Currency,
+    AutoCapture,
     Update,
     CostRow(usize),
 }
@@ -150,6 +151,7 @@ pub struct Anim {
     pub edit_mode_t: Spring, // 0 = Sidebar/Costs, 1 = Edit
     pub seg_pos: [Spring; 3],
     pub detail_t: Spring,
+    pub auto_capture_t: Spring,
 
     // Rail & Costs page transition
     pub page_swap: Spring,
@@ -166,6 +168,7 @@ pub struct Anim {
     pub close_hover: Spring,
     pub save_hover: Spring,
     pub currency_hover: Spring,
+    pub capture_hover: Spring,
     pub update_hover: Spring,
     pub cost_row_hover: [Spring; PER_PAGE],
     pub hover_target: HoverTarget,
@@ -213,6 +216,7 @@ impl Anim {
                 Spring::new(0.0, 0.34, 0.92, 0.0012),
             ],
             detail_t: Spring::new(0.0, 0.36, 0.94, 0.0012),
+            auto_capture_t: Spring::new(0.0, 0.30, 0.92, 0.0015),
             page_swap: Spring::new(1.0, 0.32, 1.0, 0.0012),
             page_dir: 1.0,
             last_page: 0,
@@ -235,6 +239,7 @@ impl Anim {
             close_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             save_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             currency_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
+            capture_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             update_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             cost_row_hover: [
                 Spring::new(0.0, 0.24, 1.0, 0.0015),
@@ -277,6 +282,15 @@ impl Anim {
         );
         self.currency_hover.set_target(
             if target == HoverTarget::Currency {
+                1.0
+            } else {
+                0.0
+            },
+            0.24,
+            1.0,
+        );
+        self.capture_hover.set_target(
+            if target == HoverTarget::AutoCapture {
                 1.0
             } else {
                 0.0
@@ -428,6 +442,8 @@ impl Anim {
                 }
                 #[cfg(target_os = "macos")]
                 self.detail_t.snap(if s.detail { 1.0 } else { 0.0 });
+                self.auto_capture_t
+                    .snap(if prefs.auto_capture { 1.0 } else { 0.0 });
             } else {
                 if self.settings_curr != screen {
                     let rank = |sc: Screen| match sc {
@@ -468,6 +484,11 @@ impl Anim {
                 #[cfg(target_os = "macos")]
                 self.detail_t
                     .set_target(if s.detail { 1.0 } else { 0.0 }, 0.36, 0.94);
+                self.auto_capture_t.set_target(
+                    if prefs.auto_capture { 1.0 } else { 0.0 },
+                    0.30,
+                    0.92,
+                );
             }
         }
 
@@ -533,6 +554,7 @@ impl Anim {
             active |= s.step(dt);
         }
         active |= self.detail_t.step(dt);
+        active |= self.auto_capture_t.step(dt);
         active |= self.page_swap.step(dt);
         for i in 0..PER_PAGE {
             active |= self.ring_frac[i].step(dt);
@@ -544,6 +566,7 @@ impl Anim {
         active |= self.close_hover.step(dt);
         active |= self.save_hover.step(dt);
         active |= self.currency_hover.step(dt);
+        active |= self.capture_hover.step(dt);
         active |= self.update_hover.step(dt);
 
         if self.card_open.is_settled() && self.card_open.value <= 0.001 {
@@ -580,6 +603,7 @@ impl Anim {
             && self.edit_mode_t.is_settled()
             && self.seg_pos.iter().all(Spring::is_settled)
             && self.detail_t.is_settled()
+            && self.auto_capture_t.is_settled()
             && self.page_swap.is_settled()
             && self.ring_frac.iter().all(Spring::is_settled)
             && self.slot_hover.iter().all(Spring::is_settled)
@@ -589,6 +613,7 @@ impl Anim {
             && self.close_hover.is_settled()
             && self.save_hover.is_settled()
             && self.currency_hover.is_settled()
+            && self.capture_hover.is_settled()
             && self.update_hover.is_settled()
     }
 

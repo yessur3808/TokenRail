@@ -65,7 +65,19 @@ Click the **gear** or right-click the rail. In **Sidebar**, choose how to supply
 
 ## Connect a model
 
-The live feed works with clients that can forward a completed JSON response or usage counters. TokenRail doesn’t sign in to model accounts, scrape chat history or infer an existing subscription balance. **Your client must send each event.** If your app doesn’t expose usage, choose Manual.
+TokenRail supports three zero-key ways to capture real usage in **Live feed** mode:
+
+1. **Auto-capture (Claude Code & Codex CLI)**: Turn on **Auto-capture** in **Settings → Sidebar** (or run `tokenrail sync`). TokenRail incrementally reads new usage events from `~/.claude/projects/` and `~/.codex/sessions/` on demand—never polling in the background and never double-counting.
+2. **Local HTTP collector (`tokenrail serve`)**: Start a localhost-only collector (`127.0.0.1:4319`) for apps, scripts, or proxies that prefer HTTP over shell piping:
+   ```sh
+   /Applications/TokenRail.app/Contents/MacOS/tokenrail serve
+   # Send any OpenAI, Anthropic, Gemini, Ollama, llama.cpp, Grok, DeepSeek, or Kimi response:
+   curl -s http://127.0.0.1:4319/record -H 'Content-Type: application/json' -d @response.json
+   curl -s http://127.0.0.1:4319/status
+   ```
+3. **CLI pipe (`tokenrail record` / `tokenrail tap` / `tokenrail devin`)**: Pipe completed API JSON responses directly from shell commands.
+
+TokenRail never asks for provider logins or scrapes cloud accounts. For desktop/web UIs that don’t expose responses, use **Manual** mode.
 
 ### Try a local event
 

@@ -1,5 +1,6 @@
 #[cfg(any(test, target_os = "macos"))]
 mod anim;
+mod capture;
 #[cfg(target_os = "macos")]
 mod mac;
 mod model;
@@ -70,14 +71,69 @@ fn run() -> Result<(), String> {
             let db = storage::read(&directory())?;
             for m in &db.live {
                 let s = m.summary(today(), db.settings.period);
-                println!(
-                    "{}\t{} tokens\t{} spent\t{} used",
-                    m.name,
-                    s.tokens,
-                    db.settings.money(s.spent),
-                    s.percent()
-                );
+                let mut extras = Vec::new();
+                if let Some(hit) = s.cache_hit_rate() {
+                    let pct = (hit * 100.0).round() as u64;
+                    if s.cache_saved >= 0.005 {
+                        extras.push(format!(
+                            "{pct}% cached (saved {})",
+                            db.settings.money(s.cache_saved)
+                        ));
+                    } else {
+                        extras.push(format!("{pct}% cached"));
+                    }
+                }
+                if s.calls > 0 {
+                    extras.push(format!("{} calls", s.calls));
+                }
+                if let Some(tps) = s.tok_per_sec() {
+                    extras.push(format!("{tps:.0} tok/s"));
+                }
+                if extras.is_empty() {
+                    println!(
+                        "{}\t{} tokens\t{} spent\t{} used",
+                        m.name,
+                        s.tokens,
+                        db.settings.money(s.spent),
+                        s.percent()
+                    );
+                } else {
+                    println!(
+                        "{}\t{} tokens\t{} spent\t{} used\t{}",
+                        m.name,
+                        s.tokens,
+                        db.settings.money(s.spent),
+                        s.percent(),
+                        extras.join(" · ")
+                    );
+                }
             }
+        }
+        Some("sync") => {
+            let report = capture::sync_default(&directory())?;
+            if report.events > 0 {
+                #[cfg(target_os = "macos")]
+                mac::notify();
+            }
+            println!(
+                "Synced {} new calls ({} tokens) across {} updated log files.",
+                report.events, report.tokens, report.files_scanned
+            );
+        }
+        Some("serve") => {
+            let port = match args.next() {
+                None => 4319,
+                Some(p) => p
+                    .parse::<u16>()
+                    .map_err(|_| "Usage: tokenrail serve [PORT]")?,
+            };
+            if args.next().is_some() {
+                return Err("Usage: tokenrail serve [PORT]".into());
+            }
+            capture::serve_http(port, &directory(), || {
+                #[cfg(target_os = "macos")]
+                mac::notify();
+            })?;
         }
         Some("update") => {
             let force = match args.next().as_deref() {
@@ -91,7 +147,7 @@ fn run() -> Result<(), String> {
             update::run_cli_update(force)?;
         }
         Some("--help" | "-h") => println!(
-            "tokenrail                 Open the macOS sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail status          Show live totals for the selected period\ntokenrail update          Download and install the latest macOS release"
+            "tokenrail                 Open the macOS sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail sync            Import new usage from local Claude Code & Codex logs\ntokenrail serve [PORT]    Run localhost HTTP collector on 127.0.0.1 (default 4319)\ntokenrail status          Show live totals, cache savings, calls, and tok/s\ntokenrail update          Download and install the latest macOS release"
         ),
         _ => return Err("Unknown command. Try --help.".into()),
     }

@@ -2,6 +2,7 @@ use objc2::AnyThread;
 mod draw;
 use crate::{
     anim::{self, Anim, HoverTarget},
+    capture,
     model::*,
     state::*,
     storage::{self, directory, today},
@@ -16,8 +17,11 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::{
     cell::{Cell, RefCell},
-    sync::{Arc, Mutex},
-    time::Instant,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
@@ -63,6 +67,7 @@ enum Action {
     Cancel,
     Save,
     Currency,
+    AutoCapture,
     Update,
     Detail,
     Select(usize, usize),
@@ -80,6 +85,8 @@ struct Data {
     icons: RefCell<draw::Icons>,
     hits: RefCell<Vec<(NSRect, Action)>>,
     update: Arc<Mutex<UpdateState>>,
+    last_capture: Cell<Option<Instant>>,
+    capture_running: Arc<AtomicBool>,
 }
 
 // Borderless panels normally refuse keyboard focus. Only request it for the editor.
@@ -309,6 +316,7 @@ impl Rail {
         let center_y = canvas_h * 0.5;
 
         let mut state_changed = false;
+        let mut expanded_from_dot = false;
         let mut new_hover_target = HoverTarget::None;
         let mut should_cancel_hide = false;
         let mut should_delay_hide = false;
@@ -325,6 +333,7 @@ impl Rail {
                     {
                         s.screen = Screen::Rail;
                         state_changed = true;
+                        expanded_from_dot = true;
                         should_cancel_hide = true;
                     }
                 }
@@ -387,6 +396,11 @@ impl Rail {
                     } else if (16.0..=344.0).contains(&lx) && (421.0..=466.0).contains(&ly) {
                         new_hover_target = HoverTarget::Save;
                     } else if s.screen == Screen::Sidebar
+                        && (14.0..=346.0).contains(&lx)
+                        && (285.0..=317.0).contains(&ly)
+                    {
+                        new_hover_target = HoverTarget::AutoCapture;
+                    } else if s.screen == Screen::Sidebar
                         && (14.0..=214.0).contains(&lx)
                         && (341.0..=374.0).contains(&ly)
                     {
@@ -427,6 +441,9 @@ impl Rail {
 
         if state_changed {
             self.sync_anim_and_paint();
+            if expanded_from_dot {
+                self.trigger_capture_sync(false);
+            }
         } else if hover_changed {
             self.start_or_stop_timer();
             self.setNeedsDisplay(true);
@@ -662,6 +679,37 @@ impl Rail {
         });
     }
 
+    fn trigger_capture_sync(&self, force: bool) {
+        let enabled = self.ivars().state.borrow().db.settings.auto_capture;
+        if !force && !enabled {
+            return;
+        }
+        let now = Instant::now();
+        if !force
+            && let Some(prev) = self.ivars().last_capture.get()
+            && now.duration_since(prev) < Duration::from_secs(5)
+        {
+            return;
+        }
+        let flag = Arc::clone(&self.ivars().capture_running);
+        if flag
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        self.ivars().last_capture.set(Some(now));
+        std::thread::spawn(move || {
+            let result = capture::sync_default(&directory());
+            flag.store(false, Ordering::Release);
+            if let Ok(report) = result
+                && report.events > 0
+            {
+                notify();
+            }
+        });
+    }
+
     fn reload(&self, close: bool) {
         let mut s = self.ivars().state.borrow_mut();
         match storage::read(&directory()) {
@@ -764,6 +812,20 @@ impl Rail {
                 self.show_currency_menu(current);
                 return;
             }
+            Action::AutoCapture => {
+                s.db.settings.auto_capture = !s.db.settings.auto_capture;
+                if s.db.settings.auto_capture && s.db.settings.source == Source::Demo {
+                    s.db.settings.source = Source::Live;
+                    s.page = 0;
+                }
+                let enabled = s.db.settings.auto_capture;
+                drop(s);
+                self.sync_anim_and_paint();
+                if enabled {
+                    self.trigger_capture_sync(true);
+                }
+                return;
+            }
             Action::Update => {
                 drop(s);
                 let current = self
@@ -852,6 +914,7 @@ impl Rail {
         self.sync_anim_and_paint();
         if entered_settings {
             self.trigger_update_check(false);
+            self.trigger_capture_sync(false);
         }
         if rebuild {
             self.fields()
@@ -961,6 +1024,7 @@ pub fn launch() {
         }
         rail.reload(true);
         rail.sync_anim_and_paint();
+        rail.trigger_capture_sync(false);
         window.orderFrontRegardless();
         rail.delay_hide(3.0);
         (app, window)
