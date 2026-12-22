@@ -466,6 +466,7 @@ impl Rail {
                 None,
                 true,
             );
+            t.setTolerance(0.0);
             NSRunLoop::mainRunLoop().addTimer_forMode(&t, NSRunLoopCommonModes);
             t
         };
@@ -846,7 +847,7 @@ impl Rail {
         drop(s);
         if close {
             self.reload(true);
-            self.delay_hide(0.55);
+            self.delay_hide(0.70);
         }
         self.sync_anim_and_paint();
         if entered_settings {

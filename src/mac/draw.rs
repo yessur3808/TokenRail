@@ -525,8 +525,8 @@ impl Canvas<'_> {
         color_a(INK, 1.0).setFill();
         path.fill();
 
-        // Fade card content in smoothly once the tab has extended past ~45% width.
-        let card_content_gate = smoothstep(0.42, 0.92, card_open) * rail_alpha;
+        // Fade card content in smoothly across the expansion tail.
+        let card_content_gate = smoothstep(0.32, 0.94, card_open) * rail_alpha;
         if card_content_gate <= 0.004 {
             return;
         }

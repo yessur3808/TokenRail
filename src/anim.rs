@@ -41,7 +41,7 @@ impl Spring {
     }
 
     pub fn is_settled(&self) -> bool {
-        let eps_v = (self.eps * 8.0).max(0.01);
+        let eps_v = (self.eps * 6.0).max(0.006);
         (self.value - self.target).abs() <= self.eps && self.velocity.abs() <= eps_v
     }
 
@@ -53,7 +53,7 @@ impl Spring {
             return false;
         }
         let dt = dt.clamp(1.0 / 240.0, 1.0 / 24.0);
-        let sub = 8;
+        let sub = 12;
         let h = dt / sub as f64;
         let omega = TAU / self.response.max(0.04);
         let k = omega * omega;
@@ -73,12 +73,13 @@ impl Spring {
     }
 }
 
+/// C2-continuous quintic smootherstep for imperceptibly soft fade and reveal ramps.
 pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     if (edge1 - edge0).abs() < 1e-9 {
         return if x >= edge1 { 1.0 } else { 0.0 };
     }
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
 /// Height of the full rail window (including top/bottom margins and gear button).
@@ -183,62 +184,62 @@ impl Anim {
     /// Starts collapsed at the right-edge Dot so initial launch smoothly blooms into the Rail.
     pub fn at_dot() -> Self {
         Self {
-            shell_w: Spring::new(19.0, 0.34, 0.86, 0.08),
-            shell_top: Spring::new(-38.0, 0.34, 0.86, 0.08),
-            shell_h: Spring::new(76.0, 0.34, 0.86, 0.08),
-            shell_r: Spring::new(9.0, 0.34, 0.86, 0.08),
-            shell_lip: Spring::new(14.0, 0.34, 0.86, 0.08),
-            gear_y: Spring::new(52.0, 0.34, 0.86, 0.08),
-            gear_vis: Spring::new(0.0, 0.24, 0.92, 0.002),
-            gear_rot: Spring::new(0.0, 0.34, 0.86, 0.002),
-            dot_alpha: Spring::new(1.0, 0.18, 1.0, 0.002),
-            rail_alpha: Spring::new(0.0, 0.22, 1.0, 0.002),
-            settings_alpha: Spring::new(0.0, 0.22, 1.0, 0.002),
-            card_open: Spring::new(0.0, 0.28, 0.86, 0.0015),
-            card_slot_y: Spring::new(0.0, 0.26, 0.85, 0.08),
-            card_swap: Spring::new(1.0, 0.20, 1.0, 0.002),
+            shell_w: Spring::new(19.0, 0.48, 0.95, 0.05),
+            shell_top: Spring::new(-38.0, 0.48, 0.95, 0.05),
+            shell_h: Spring::new(76.0, 0.48, 0.95, 0.05),
+            shell_r: Spring::new(9.0, 0.48, 0.95, 0.05),
+            shell_lip: Spring::new(14.0, 0.48, 0.95, 0.05),
+            gear_y: Spring::new(52.0, 0.48, 0.95, 0.05),
+            gear_vis: Spring::new(0.0, 0.38, 0.96, 0.0012),
+            gear_rot: Spring::new(0.0, 0.48, 0.92, 0.0012),
+            dot_alpha: Spring::new(1.0, 0.30, 1.0, 0.0012),
+            rail_alpha: Spring::new(0.0, 0.36, 1.0, 0.0012),
+            settings_alpha: Spring::new(0.0, 0.36, 1.0, 0.0012),
+            card_open: Spring::new(0.0, 0.40, 0.94, 0.001),
+            card_slot_y: Spring::new(0.0, 0.38, 0.92, 0.05),
+            card_swap: Spring::new(1.0, 0.34, 1.0, 0.0012),
             card_curr: None,
             card_prev: None,
             card_slide_dir: 1.0,
             settings_curr: Screen::Sidebar,
             settings_prev: None,
-            settings_swap: Spring::new(1.0, 0.22, 1.0, 0.002),
+            settings_swap: Spring::new(1.0, 0.34, 1.0, 0.0012),
             settings_slide_dir: 1.0,
-            costs_tab_t: Spring::new(0.0, 0.22, 1.0, 0.002),
-            edit_mode_t: Spring::new(0.0, 0.22, 1.0, 0.002),
+            costs_tab_t: Spring::new(0.0, 0.34, 1.0, 0.0012),
+            edit_mode_t: Spring::new(0.0, 0.34, 1.0, 0.0012),
             seg_pos: [
-                Spring::new(0.0, 0.24, 0.86, 0.002),
-                Spring::new(0.0, 0.24, 0.86, 0.002),
-                Spring::new(0.0, 0.24, 0.86, 0.002),
+                Spring::new(0.0, 0.34, 0.92, 0.0012),
+                Spring::new(0.0, 0.34, 0.92, 0.0012),
+                Spring::new(0.0, 0.34, 0.92, 0.0012),
             ],
-            detail_t: Spring::new(0.0, 0.24, 0.90, 0.002),
-            page_swap: Spring::new(1.0, 0.20, 1.0, 0.002),
+            detail_t: Spring::new(0.0, 0.36, 0.94, 0.0012),
+            page_swap: Spring::new(1.0, 0.32, 1.0, 0.0012),
             page_dir: 1.0,
             last_page: 0,
             ring_frac: [
-                Spring::new(0.0, 0.36, 0.90, 0.0015),
-                Spring::new(0.0, 0.36, 0.90, 0.0015),
-                Spring::new(0.0, 0.36, 0.90, 0.0015),
+                Spring::new(0.0, 0.52, 0.94, 0.001),
+                Spring::new(0.0, 0.52, 0.94, 0.001),
+                Spring::new(0.0, 0.52, 0.94, 0.001),
             ],
             slot_hover: [
-                Spring::new(0.0, 0.16, 1.0, 0.002),
-                Spring::new(0.0, 0.16, 1.0, 0.002),
-                Spring::new(0.0, 0.16, 1.0, 0.002),
+                Spring::new(0.0, 0.26, 1.0, 0.0015),
+                Spring::new(0.0, 0.26, 1.0, 0.0015),
+                Spring::new(0.0, 0.26, 1.0, 0.0015),
             ],
             pin_active: [
-                Spring::new(0.0, 0.20, 0.90, 0.002),
-                Spring::new(0.0, 0.20, 0.90, 0.002),
-                Spring::new(0.0, 0.20, 0.90, 0.002),
+                Spring::new(0.0, 0.30, 0.94, 0.0015),
+                Spring::new(0.0, 0.30, 0.94, 0.0015),
+                Spring::new(0.0, 0.30, 0.94, 0.0015),
             ],
-            gear_hover: Spring::new(0.0, 0.16, 1.0, 0.002),
-            close_hover: Spring::new(0.0, 0.16, 1.0, 0.002),
-            save_hover: Spring::new(0.0, 0.16, 1.0, 0.002),
-            currency_hover: Spring::new(0.0, 0.16, 1.0, 0.002),
-            update_hover: Spring::new(0.0, 0.16, 1.0, 0.002),
+            gear_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
+            close_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
+            save_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
+            currency_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
+            update_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             cost_row_hover: [
-                Spring::new(0.0, 0.16, 1.0, 0.002),
-                Spring::new(0.0, 0.16, 1.0, 0.002),
-                Spring::new(0.0, 0.16, 1.0, 0.002),
+                Spring::new(0.0, 0.24, 1.0, 0.0015),
+                Spring::new(0.0, 0.24, 1.0, 0.0015),
+                Spring::new(0.0, 0.24, 1.0, 0.0015),
             ],
             hover_target: HoverTarget::None,
             last_screen: Screen::Dot,
@@ -253,7 +254,7 @@ impl Anim {
             } else {
                 0.0
             },
-            0.16,
+            0.24,
             1.0,
         );
         self.close_hover.set_target(
@@ -262,7 +263,7 @@ impl Anim {
             } else {
                 0.0
             },
-            0.16,
+            0.24,
             1.0,
         );
         self.save_hover.set_target(
@@ -271,7 +272,7 @@ impl Anim {
             } else {
                 0.0
             },
-            0.16,
+            0.24,
             1.0,
         );
         self.currency_hover.set_target(
@@ -280,7 +281,7 @@ impl Anim {
             } else {
                 0.0
             },
-            0.16,
+            0.24,
             1.0,
         );
         self.update_hover.set_target(
@@ -289,7 +290,7 @@ impl Anim {
             } else {
                 0.0
             },
-            0.16,
+            0.24,
             1.0,
         );
         for (i, row) in self.cost_row_hover.iter_mut().enumerate() {
@@ -299,7 +300,7 @@ impl Anim {
                 } else {
                     0.0
                 },
-                0.15,
+                0.24,
                 1.0,
             );
         }
@@ -334,9 +335,9 @@ impl Anim {
 
         let expanding = tw > self.shell_w.value + 1.0 || th > self.shell_h.value + 1.0;
         let (shell_resp, shell_damp) = if expanding {
-            (0.34, 0.92)
+            (0.48, 0.95)
         } else {
-            (0.30, 0.94)
+            (0.44, 0.96)
         };
         self.shell_w.set_target(tw, shell_resp, shell_damp);
         self.shell_top.set_target(ttop, shell_resp, shell_damp);
@@ -345,27 +346,27 @@ impl Anim {
         self.shell_lip.set_target(tlip, shell_resp, shell_damp);
         self.gear_y.set_target(tgy, shell_resp, shell_damp);
         self.gear_vis
-            .set_target(tgvis, if tgvis > 0.5 { 0.28 } else { 0.16 }, 0.94);
-        self.gear_rot.set_target(tgrot, 0.34, 0.86);
+            .set_target(tgvis, if tgvis > 0.5 { 0.40 } else { 0.26 }, 0.96);
+        self.gear_rot.set_target(tgrot, 0.48, 0.92);
 
-        // 2. Mode content alphas (fade OUT fast, fade IN smoothly as shell arrives)
+        // 2. Mode content alphas (soft fade out before shell shrinks, silky bloom in on arrival)
         let in_dot = screen == Screen::Dot;
         let in_rail = screen == Screen::Rail;
         let in_settings = is_settings(screen);
 
         self.dot_alpha.set_target(
             if in_dot { 1.0 } else { 0.0 },
-            if in_dot { 0.22 } else { 0.09 },
+            if in_dot { 0.32 } else { 0.15 },
             1.0,
         );
         self.rail_alpha.set_target(
             if in_rail { 1.0 } else { 0.0 },
-            if in_rail { 0.24 } else { 0.10 },
+            if in_rail { 0.36 } else { 0.16 },
             1.0,
         );
         self.settings_alpha.set_target(
             if in_settings { 1.0 } else { 0.0 },
-            if in_settings { 0.24 } else { 0.09 },
+            if in_settings { 0.36 } else { 0.16 },
             1.0,
         );
 
@@ -391,14 +392,14 @@ impl Anim {
                     self.card_prev = self.card_curr;
                     self.card_curr = Some(idx);
                     self.card_swap.snap(0.0);
-                    self.card_swap.set_target(1.0, 0.22, 1.0);
+                    self.card_swap.set_target(1.0, 0.34, 1.0);
                 }
-                self.card_slot_y.set_target(target_y, 0.26, 0.85);
-                self.card_open.set_target(1.0, 0.28, 0.92);
+                self.card_slot_y.set_target(target_y, 0.38, 0.92);
+                self.card_open.set_target(1.0, 0.40, 0.94);
             }
             None => {
-                let retract_resp = if in_rail { 0.24 } else { 0.16 };
-                self.card_open.set_target(0.0, retract_resp, 0.96);
+                let retract_resp = if in_rail { 0.36 } else { 0.24 };
+                self.card_open.set_target(0.0, retract_resp, 0.97);
             }
         }
 
@@ -443,12 +444,12 @@ impl Anim {
                     self.settings_prev = Some(self.settings_curr);
                     self.settings_curr = screen;
                     self.settings_swap.snap(0.0);
-                    self.settings_swap.set_target(1.0, 0.24, 1.0);
+                    self.settings_swap.set_target(1.0, 0.34, 1.0);
                 }
                 if !matches!(screen, Screen::Edit(_)) {
                     self.costs_tab_t.set_target(
                         if screen == Screen::Costs { 1.0 } else { 0.0 },
-                        0.22,
+                        0.34,
                         1.0,
                     );
                 }
@@ -458,15 +459,15 @@ impl Anim {
                     } else {
                         0.0
                     },
-                    0.22,
+                    0.34,
                     1.0,
                 );
                 for (seg, &target) in self.seg_pos.iter_mut().zip(&seg_targets) {
-                    seg.set_target(target, 0.24, 0.86);
+                    seg.set_target(target, 0.34, 0.92);
                 }
                 #[cfg(target_os = "macos")]
                 self.detail_t
-                    .set_target(if s.detail { 1.0 } else { 0.0 }, 0.24, 0.90);
+                    .set_target(if s.detail { 1.0 } else { 0.0 }, 0.36, 0.94);
             }
         }
 
@@ -475,7 +476,7 @@ impl Anim {
             self.page_dir = if s.page > self.last_page { 1.0 } else { -1.0 };
             self.last_page = s.page;
             self.page_swap.snap(0.0);
-            self.page_swap.set_target(1.0, 0.22, 1.0);
+            self.page_swap.set_target(1.0, 0.32, 1.0);
         }
 
         // 6. Per-slot ring progress, hover & pin targets
@@ -489,21 +490,21 @@ impl Anim {
                     .summary(s.day, prefs.period)
                     .fraction()
                     .clamp(0.0, 1.0);
-                self.ring_frac[slot].set_target(frac, 0.36, 0.90);
+                self.ring_frac[slot].set_target(frac, 0.52, 0.94);
                 self.slot_hover[slot].set_target(
                     if active_open == Some(idx) { 1.0 } else { 0.0 },
-                    0.18,
+                    0.26,
                     1.0,
                 );
                 self.pin_active[slot].set_target(
                     if s.pin == Some(idx) { 1.0 } else { 0.0 },
-                    0.20,
-                    0.88,
+                    0.30,
+                    0.94,
                 );
             } else {
-                self.ring_frac[slot].set_target(0.0, 0.26, 0.90);
-                self.slot_hover[slot].set_target(0.0, 0.16, 1.0);
-                self.pin_active[slot].set_target(0.0, 0.16, 1.0);
+                self.ring_frac[slot].set_target(0.0, 0.40, 0.94);
+                self.slot_hover[slot].set_target(0.0, 0.24, 1.0);
+                self.pin_active[slot].set_target(0.0, 0.24, 1.0);
             }
         }
     }
@@ -593,21 +594,21 @@ impl Anim {
 
     /// Effective opacity of the collapsed white dot (only blooms in once pill is near dot size).
     pub fn effective_dot_alpha(&self) -> f64 {
-        let geo = smoothstep(34.0, 21.0, self.shell_w.value);
+        let geo = smoothstep(38.0, 20.5, self.shell_w.value);
         (self.dot_alpha.value.clamp(0.0, 1.0) * geo).clamp(0.0, 1.0)
     }
 
     /// Effective opacity of the rail icons/rings (gated so they never crush inside Dot or Settings).
     pub fn effective_rail_alpha(&self) -> f64 {
-        let above_dot = smoothstep(32.0, 58.0, self.shell_w.value);
-        let below_settings = smoothstep(145.0, 86.0, self.shell_w.value);
+        let above_dot = smoothstep(28.0, 64.0, self.shell_w.value);
+        let below_settings = smoothstep(155.0, 78.0, self.shell_w.value);
         (self.rail_alpha.value.clamp(0.0, 1.0) * above_dot * below_settings).clamp(0.0, 1.0)
     }
 
     /// Effective opacity of the Settings panel contents (blooms in cleanly as container finishes expanding).
     pub fn effective_settings_alpha(&self) -> f64 {
-        let wide = smoothstep(235.0, 342.0, self.shell_w.value);
-        let tall = smoothstep(345.0, 442.0, self.shell_h.value);
+        let wide = smoothstep(210.0, 352.0, self.shell_w.value);
+        let tall = smoothstep(310.0, 452.0, self.shell_h.value);
         (self.settings_alpha.value.clamp(0.0, 1.0) * wide * tall).clamp(0.0, 1.0)
     }
 
