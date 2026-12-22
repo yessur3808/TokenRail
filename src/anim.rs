@@ -109,6 +109,7 @@ pub enum HoverTarget {
     Gear,
     Close,
     Save,
+    Currency,
     CostRow(usize),
 }
 
@@ -162,6 +163,7 @@ pub struct Anim {
     pub gear_hover: Spring,
     pub close_hover: Spring,
     pub save_hover: Spring,
+    pub currency_hover: Spring,
     pub cost_row_hover: [Spring; PER_PAGE],
     pub hover_target: HoverTarget,
 
@@ -229,6 +231,7 @@ impl Anim {
             gear_hover: Spring::new(0.0, 0.16, 1.0, 0.002),
             close_hover: Spring::new(0.0, 0.16, 1.0, 0.002),
             save_hover: Spring::new(0.0, 0.16, 1.0, 0.002),
+            currency_hover: Spring::new(0.0, 0.16, 1.0, 0.002),
             cost_row_hover: [
                 Spring::new(0.0, 0.16, 1.0, 0.002),
                 Spring::new(0.0, 0.16, 1.0, 0.002),
@@ -261,6 +264,15 @@ impl Anim {
         );
         self.save_hover.set_target(
             if target == HoverTarget::Save {
+                1.0
+            } else {
+                0.0
+            },
+            0.16,
+            1.0,
+        );
+        self.currency_hover.set_target(
+            if target == HoverTarget::Currency {
                 1.0
             } else {
                 0.0
@@ -518,6 +530,7 @@ impl Anim {
         active |= self.gear_hover.step(dt);
         active |= self.close_hover.step(dt);
         active |= self.save_hover.step(dt);
+        active |= self.currency_hover.step(dt);
 
         if self.card_open.is_settled() && self.card_open.value <= 0.001 {
             self.card_curr = None;
@@ -561,6 +574,7 @@ impl Anim {
             && self.gear_hover.is_settled()
             && self.close_hover.is_settled()
             && self.save_hover.is_settled()
+            && self.currency_hover.is_settled()
     }
 
     /// Effective opacity of the collapsed white dot (only blooms in once pill is near dot size).

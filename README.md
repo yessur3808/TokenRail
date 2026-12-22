@@ -137,7 +137,7 @@ The importer uses the report’s billing dates in Unix seconds and total ACUs ac
 ## Reading the rings
 
 - **Budget** — A positive daily spend limit drives the percentage. With a zero spend limit, the daily token limit takes over. Rings fill at 100% and the percentage can go higher. TokenRail never blocks model requests.
-- **Pricing** — Select a model in **Token costs** to set prices per million input, output, cache-read and cache-write tokens. Rates start at zero and apply retroactively to events without a direct cost. Use one currency throughout. The EUR/USD switch changes labels only.
+- **Pricing** — Select a model in **Token costs** to set prices per million input, output, cache-read and cache-write tokens. Rates start at zero and apply retroactively to events without a direct cost. Use one currency throughout. The currency picker (25 currencies, including EUR, USD, GBP, HKD, SGD, EGP, JPY and more) changes labels and formatting only.
 - **Period** — Today uses local calendar days. The last 7 or 30 days include today and multiply the daily limit by the number of days. A combined percentage is omitted when some models use money and others use tokens.
 - **Saving** — **Done** stages a row edit. **Save changes** commits the settings. Closing the editor cancels that edit. Closing the settings panel discards unsaved changes.
 

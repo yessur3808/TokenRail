@@ -934,16 +934,14 @@ impl Canvas<'_> {
         let prefs = s.db.settings;
         match screen {
             Screen::Sidebar => {
+                let cur = prefs.currency();
+                let money_seg = format!("{} and %", cur.symbol().trim());
                 self.segment(
                     ox,
                     oy,
                     90.0,
                     "Show on the rings",
-                    &[
-                        "Percent",
-                        if prefs.usd { "$ and %" } else { "€ and %" },
-                        "Tokens",
-                    ],
+                    &["Percent", &money_seg, "Tokens"],
                     a.seg_pos[0].value,
                     0,
                     alpha,
@@ -987,21 +985,20 @@ impl Canvas<'_> {
                 };
                 left_a(l1, ox + 20.0, oy + 325.0, 12.0, DIM, alpha, 320.0);
                 left_a(l2, ox + 20.0, oy + 343.0, 12.0, DIM, alpha, 320.0);
-                left_a(
-                    if prefs.usd {
-                        "Currency    $ USD  ⇄"
-                    } else {
-                        "Currency    € EUR  ⇄"
-                    },
-                    ox + 20.0,
-                    oy + 380.0,
-                    12.0,
-                    WHITE,
-                    alpha,
-                    195.0,
-                );
+                let cur_hov = a.currency_hover.value.clamp(0.0, 1.0);
+                if cur_hov > 0.01 {
+                    rounded_a(
+                        rect(ox + 14.0, oy + 364.0, 198.0, 32.0),
+                        9.0,
+                        0x17191d,
+                        alpha * cur_hov,
+                    );
+                }
+                let cur = prefs.currency();
+                let cur_label = format!("Currency    {} {}  ▾", cur.symbol().trim(), cur.code());
+                left_a(&cur_label, ox + 20.0, oy + 380.0, 12.0, WHITE, alpha, 192.0);
                 if interactive {
-                    self.hit(rect(ox + 14.0, oy + 361.0, 190.0, 39.0), Action::Currency);
+                    self.hit(rect(ox + 14.0, oy + 361.0, 200.0, 39.0), Action::Currency);
                 }
                 right_a(
                     "Quit TokenRail",

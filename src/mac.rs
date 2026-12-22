@@ -205,6 +205,21 @@ define_class!(
             }
             self.sync_anim_and_paint();
         }
+        #[unsafe(method(pickCurrency:))]
+        fn pick_currency(&self, sender: &NSMenuItem) {
+            let idx = sender.tag();
+            if idx >= 0
+                && let Some(&currency) = Currency::ALL.get(idx as usize)
+            {
+                self.ivars()
+                    .state
+                    .borrow_mut()
+                    .db
+                    .settings
+                    .set_currency(currency);
+                self.sync_anim_and_paint();
+            }
+        }
     }
 );
 
@@ -323,6 +338,11 @@ impl Rail {
                         new_hover_target = HoverTarget::Close;
                     } else if (16.0..=344.0).contains(&lx) && (421.0..=466.0).contains(&ly) {
                         new_hover_target = HoverTarget::Save;
+                    } else if s.screen == Screen::Sidebar
+                        && (14.0..=214.0).contains(&lx)
+                        && (361.0..=400.0).contains(&ly)
+                    {
+                        new_hover_target = HoverTarget::Currency;
                     } else if s.screen == Screen::Costs && (12.0..=348.0).contains(&lx) {
                         for slot in 0..s.visible().len() {
                             let ry = 118.0 + slot as f64 * 37.0;
@@ -480,6 +500,40 @@ impl Rail {
         }
     }
 
+    fn show_currency_menu(&self, current: Currency) {
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        if let Some(dark) = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }) {
+            menu.setAppearance(Some(&dark));
+        }
+        let mut selected: Option<Retained<NSMenuItem>> = None;
+        for (i, &cur) in Currency::ALL.iter().enumerate() {
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(&cur.menu_label()),
+                    Some(sel!(pickCurrency:)),
+                    ns_string!(""),
+                )
+            };
+            item.setTag(i as isize);
+            unsafe { item.setTarget(Some(self)) };
+            if cur == current {
+                item.setState(NSControlStateValueOn);
+                selected = Some(item.clone());
+            }
+            menu.addItem(&item);
+        }
+        let bounds = self.bounds();
+        let ox = bounds.size.width - 360.0;
+        let oy = bounds.size.height * 0.5 - 272.0;
+        menu.popUpMenuPositioningItem_atLocation_inView(
+            selected.as_deref(),
+            NSPoint::new(ox + 18.0, oy + 382.0),
+            Some(self),
+        );
+    }
+
     fn reload(&self, close: bool) {
         let mut s = self.ivars().state.borrow_mut();
         match storage::read(&directory()) {
@@ -576,7 +630,12 @@ impl Rail {
             Action::Costs => s.screen = Screen::Costs,
             Action::Detail => s.detail = !s.detail,
             Action::Edit(i) => s.screen = Screen::Edit(i),
-            Action::Currency => s.db.settings.usd = !s.db.settings.usd,
+            Action::Currency => {
+                let current = s.db.settings.currency();
+                drop(s);
+                self.show_currency_menu(current);
+                return;
+            }
             Action::Select(row, index) => {
                 let prefs = &mut s.db.settings;
                 match row {

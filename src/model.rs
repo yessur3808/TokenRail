@@ -32,17 +32,211 @@ impl Period {
         }
     }
 }
+#[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Currency {
+    #[default]
+    Eur,
+    Usd,
+    Gbp,
+    Hkd,
+    Sgd,
+    Egp,
+    Jpy,
+    Cny,
+    Cad,
+    Aud,
+    Nzd,
+    Chf,
+    Inr,
+    Krw,
+    Twd,
+    Aed,
+    Sar,
+    Brl,
+    Mxn,
+    Sek,
+    Nok,
+    Pln,
+    Try,
+    Thb,
+    Zar,
+}
+
+impl Currency {
+    #[cfg(any(test, target_os = "macos"))]
+    pub const ALL: &'static [Self] = &[
+        Self::Eur,
+        Self::Usd,
+        Self::Gbp,
+        Self::Hkd,
+        Self::Sgd,
+        Self::Egp,
+        Self::Jpy,
+        Self::Cny,
+        Self::Cad,
+        Self::Aud,
+        Self::Nzd,
+        Self::Chf,
+        Self::Inr,
+        Self::Krw,
+        Self::Twd,
+        Self::Aed,
+        Self::Sar,
+        Self::Brl,
+        Self::Mxn,
+        Self::Sek,
+        Self::Nok,
+        Self::Pln,
+        Self::Try,
+        Self::Thb,
+        Self::Zar,
+    ];
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Eur => "EUR",
+            Self::Usd => "USD",
+            Self::Gbp => "GBP",
+            Self::Hkd => "HKD",
+            Self::Sgd => "SGD",
+            Self::Egp => "EGP",
+            Self::Jpy => "JPY",
+            Self::Cny => "CNY",
+            Self::Cad => "CAD",
+            Self::Aud => "AUD",
+            Self::Nzd => "NZD",
+            Self::Chf => "CHF",
+            Self::Inr => "INR",
+            Self::Krw => "KRW",
+            Self::Twd => "TWD",
+            Self::Aed => "AED",
+            Self::Sar => "SAR",
+            Self::Brl => "BRL",
+            Self::Mxn => "MXN",
+            Self::Sek => "SEK",
+            Self::Nok => "NOK",
+            Self::Pln => "PLN",
+            Self::Try => "TRY",
+            Self::Thb => "THB",
+            Self::Zar => "ZAR",
+        }
+    }
+
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::Eur => "€",
+            Self::Usd => "$",
+            Self::Gbp => "£",
+            Self::Hkd => "HK$",
+            Self::Sgd => "S$",
+            Self::Egp => "E£",
+            Self::Jpy => "¥",
+            Self::Cny => "CN¥",
+            Self::Cad => "C$",
+            Self::Aud => "A$",
+            Self::Nzd => "NZ$",
+            Self::Chf => "CHF ",
+            Self::Inr => "₹",
+            Self::Krw => "₩",
+            Self::Twd => "NT$",
+            Self::Aed => "AED ",
+            Self::Sar => "SAR ",
+            Self::Brl => "R$",
+            Self::Mxn => "MX$",
+            Self::Sek => "kr",
+            Self::Nok => "kr",
+            Self::Pln => "zł",
+            Self::Try => "₺",
+            Self::Thb => "฿",
+            Self::Zar => "R",
+        }
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Eur => "Euro",
+            Self::Usd => "US Dollar",
+            Self::Gbp => "British Pound",
+            Self::Hkd => "Hong Kong Dollar",
+            Self::Sgd => "Singapore Dollar",
+            Self::Egp => "Egyptian Pound",
+            Self::Jpy => "Japanese Yen",
+            Self::Cny => "Chinese Yuan",
+            Self::Cad => "Canadian Dollar",
+            Self::Aud => "Australian Dollar",
+            Self::Nzd => "New Zealand Dollar",
+            Self::Chf => "Swiss Franc",
+            Self::Inr => "Indian Rupee",
+            Self::Krw => "South Korean Won",
+            Self::Twd => "New Taiwan Dollar",
+            Self::Aed => "UAE Dirham",
+            Self::Sar => "Saudi Riyal",
+            Self::Brl => "Brazilian Real",
+            Self::Mxn => "Mexican Peso",
+            Self::Sek => "Swedish Krona",
+            Self::Nok => "Norwegian Krone",
+            Self::Pln => "Polish Zloty",
+            Self::Try => "Turkish Lira",
+            Self::Thb => "Thai Baht",
+            Self::Zar => "South African Rand",
+        }
+    }
+
+    pub const fn zero_decimal(self) -> bool {
+        matches!(self, Self::Jpy | Self::Krw | Self::Twd)
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub fn menu_label(self) -> String {
+        format!(
+            "{}  {} — {}",
+            self.symbol().trim(),
+            self.code(),
+            self.name()
+        )
+    }
+}
+
 #[derive(Default, Clone, Copy, Serialize, Deserialize)]
 pub struct Settings {
     pub source: Source,
     pub display: Display,
     pub period: Period,
+    #[serde(default)]
     pub usd: bool,
+    #[serde(default)]
+    pub currency: Option<Currency>,
 }
 impl Settings {
+    pub fn currency(self) -> Currency {
+        self.currency.unwrap_or(if self.usd {
+            Currency::Usd
+        } else {
+            Currency::Eur
+        })
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub fn set_currency(&mut self, currency: Currency) {
+        self.currency = Some(currency);
+        self.usd = currency == Currency::Usd;
+    }
+
     pub fn money(self, amount: f64) -> String {
-        let symbol = if self.usd { "$" } else { "€" };
-        if amount > 0. && amount < 0.005 {
+        let cur = self.currency();
+        let symbol = cur.symbol();
+        if cur.zero_decimal() {
+            if amount > 0. && amount < 0.5 {
+                format!("<{symbol}1")
+            } else if amount >= 10000. {
+                format!("{symbol}{}", compact(amount.round() as u64))
+            } else {
+                format!("{symbol}{}", amount.round() as u64)
+            }
+        } else if amount > 0. && amount < 0.005 {
             format!("<{symbol}0.01")
         } else if amount >= 10000. {
             format!("{symbol}{}", compact(amount.round() as u64))

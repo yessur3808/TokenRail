@@ -401,6 +401,7 @@ fn settings_segments_and_tabs_animate_smoothly() {
         HoverTarget::Gear,
         HoverTarget::Close,
         HoverTarget::Save,
+        HoverTarget::Currency,
         HoverTarget::CostRow(1),
         HoverTarget::None,
     ] {
@@ -412,5 +413,50 @@ fn settings_segments_and_tabs_animate_smoothly() {
             }
         }
         assert!(a.is_idle());
+    }
+}
+
+#[test]
+fn multi_currency_formatting_and_legacy_compat() {
+    // Legacy JSON without `currency` field maps `usd: true` -> USD and `usd: false` -> EUR
+    let legacy_usd: Settings = serde_json::from_str(
+        r#"{"source":"Demo","display":"Percent","period":"Today","usd":true}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy_usd.currency(), Currency::Usd);
+    assert_eq!(legacy_usd.money(2.44), "$2.44");
+
+    let legacy_eur: Settings = serde_json::from_str(
+        r#"{"source":"Demo","display":"Percent","period":"Today","usd":false}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy_eur.currency(), Currency::Eur);
+    assert_eq!(legacy_eur.money(2.44), "€2.44");
+
+    // New multi-currency roundtrip & formatting (including 0-decimal currencies)
+    let mut s = Settings::default();
+    for (cur, val, expected) in [
+        (Currency::Hkd, 12.5, "HK$12.50"),
+        (Currency::Sgd, 4.2, "S$4.20"),
+        (Currency::Egp, 95.0, "E£95.00"),
+        (Currency::Gbp, 0.002, "<£0.01"),
+        (Currency::Jpy, 349.6, "¥350"),
+        (Currency::Jpy, 0.2, "<¥1"),
+        (Currency::Jpy, 15400.0, "¥15.4k"),
+        (Currency::Krw, 1200.0, "₩1200"),
+        (Currency::Aed, 8.75, "AED 8.75"),
+    ] {
+        s.set_currency(cur);
+        assert_eq!(s.money(val), expected);
+        let json = serde_json::to_string(&s).unwrap();
+        let decoded: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.currency(), cur);
+        assert_eq!(decoded.money(val), expected);
+    }
+    assert!(Currency::ALL.len() >= 20);
+    for &cur in Currency::ALL {
+        assert!(!cur.code().is_empty());
+        assert!(!cur.name().is_empty());
+        assert!(cur.menu_label().contains(cur.code()));
     }
 }
