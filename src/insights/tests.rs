@@ -295,3 +295,22 @@ fn concurrent_displays_commit_once_and_leave_ledger_untouched() {
     assert_eq!(fallback["rows"][NAME]["freshness"], "Updated just now");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn historical_rows_report_day_precision_without_fabricating_a_fetch() {
+    let mut s = account(NOW, 0.5, NOW + 3600);
+    s.db.live[0].account = None;
+    s.db.live[0].days.insert(
+        s.day - 3,
+        Usage {
+            input: 40,
+            ..Usage::default()
+        },
+    );
+    let (v, alerts) = rows(&s, NOW, &mut History::default());
+    assert_eq!(
+        v[NAME],
+        json!({"prediction":"","reset":"","freshness":"Recorded 3d ago"})
+    );
+    assert!(alerts.is_empty());
+}

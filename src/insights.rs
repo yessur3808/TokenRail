@@ -85,14 +85,33 @@ fn rows(s: &State, now: i64, history: &mut History) -> (Value, Vec<String>) {
             freshness = age(status, now, q.fetched_at);
             reset = format!("Resets in {}", duration(q.reset - now));
         } else {
-            let latest = models
+            let members = models
                 .iter()
                 .filter(|other| !other.hidden && m.shares_rail(other, prefs.group_quotas))
+                .chain([m]);
+            let latest = members
+                .clone()
                 .map(|other| other.last_activity)
-                .chain([m.last_activity])
                 .filter(|&t| t > 0 && t <= now)
                 .max();
-            if let Some(at) = latest {
+            // Legacy imports can have day buckets but no event timestamp.
+            // Never treat the time of an import as a precise provider reading.
+            let day = members
+                .filter_map(|model| {
+                    model.days.range(..=s.day).rev().find_map(|(&day, usage)| {
+                        (*usage != crate::usage::Usage::default()).then_some(day)
+                    })
+                })
+                .max();
+            if let Some(day) =
+                day.filter(|&d| latest.is_none_or(|at| storage::day_from_unix(at) < d))
+            {
+                freshness = match s.day.saturating_sub(day) {
+                    0 => "Recorded today".into(),
+                    1 => "Recorded yesterday".into(),
+                    n => format!("Recorded {n}d ago"),
+                };
+            } else if let Some(at) = latest {
                 freshness = age("Active", now, at);
             }
         }
