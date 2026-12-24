@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TokenRail — AI token and cost tracker for Mac and Ubuntu</title>
-  <meta name="description" content="Track Claude Code, Codex and Gemini CLI token usage on macOS and Ubuntu. Set budgets, check costs and see usage rings from your desktop. Free download.">
+  <meta name="description" content="Track AI tokens and spending on Mac and Ubuntu. Try the interactive preview to check a Claude Code reset, compare Gemini across tools and see cache reads.">
   <link rel="canonical" href="https://yessur3808.github.io/TokenRail/">
   <meta name="robots" content="index,follow,max-image-preview:large,max-video-preview:-1">
   <meta name="theme-color" content="#08090e">
   <meta property="og:title" content="TokenRail — AI token and cost tracker for Mac and Ubuntu">
-  <meta property="og:description" content="Track Claude Code, Codex and Gemini CLI token usage on macOS and Ubuntu. Set budgets, check costs and see usage rings from your desktop. Free download.">
+  <meta property="og:description" content="Track AI tokens and spending on Mac and Ubuntu. Try the interactive preview to check a Claude Code reset, compare Gemini across tools and see cache reads.">
   <meta property="og:url" content="https://yessur3808.github.io/TokenRail/">
   <meta property="og:site_name" content="TokenRail">
   <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg">
-  <meta property="og:image:alt" content="TokenRail usage rings for several AI models in Minimal view on macOS">
+  <meta property="og:image:alt" content="TokenRail Mac preview showing shared quotas, local tokens and a token cap">
   <meta property="og:image:width" content="1920">
   <meta property="og:image:height" content="1080">
   <meta property="og:type" content="website">
@@ -70,14 +70,14 @@
     <section class="hero" aria-labelledby="headline">
       <div class="wrap stage">
         <div class="intro">
-          <h1 id="headline">Your AI usage,<br><span>at a glance.</span></h1>
-          <p>Track tokens, costs and budgets for Claude Code, Codex and Gemini CLI on Mac and Ubuntu.</p>
+          <h1 id="headline">AI limits,<br><span>at a glance.</span></h1>
+          <p>Track tokens and spending for Claude Code, Codex and Gemini CLI. See when a shared limit resets, right at the edge of your screen.</p>
           <div class="actions">
             <a class="button primary" aria-label="Download for Mac" href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip"><svg aria-hidden="true"><use href="#apple"/></svg>Mac</a>
             <a class="button primary" aria-label="Download for Ubuntu" href="./ubuntu/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v11l4-4 1.5 1.5L12 18l-6.5-6.5L7 10l4 4zM3 18h2v2h14v-2h2v4H3z"/></svg>Ubuntu</a>
             <a class="button secondary" href="assets/tokenrail.mp4" data-time="0"><svg aria-hidden="true"><use href="#play"/></svg>Watch demo <small>0:20</small></a>
           </div>
-          <div class="compat">Free download <b>·</b> macOS 13+ and Ubuntu 24.04 <b>·</b> <a href="#versions">v0.8.0</a></div>
+          <div class="compat">Free <a href="#versions">v0.8.0</a> <b>·</b> macOS 13+ <b>·</b> Ubuntu 24.04 LTS</div>
         </div>
         <div class="preview" role="group" aria-label="Interactive Minimal view preview with sample data">
           <div class="rail">
@@ -92,7 +92,12 @@
             <strong>Show on rail</strong>
             <div id="toggles"></div>
           </div>
-          <div class="hint">Try the rings <b>·</b> Sample data</div>
+          <div class="hint">
+            <button id="replay" type="button" aria-label="Replay the orb opening"><span class="orb" aria-hidden="true"></span>Replay</button>
+            <button type="button" id="tint" aria-label="Light preview" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg><span>Light</span></button>
+            <span>Sample data</span>
+          </div>
+          <span class="handle" aria-hidden="true"><span class="orb"></span></span>
           <noscript><img src="assets/tokenrail.jpg" alt="Sample TokenRail usage rings in Minimal view"></noscript>
         </div>
       </div>
@@ -109,11 +114,11 @@
     </section>
     <section id="walkthrough" class="wrap split">
       <div>
-        <h2>See it in action.</h2>
-        <p>Watch the 20-second Mac demo with sample data, or follow the <a href="./usage-guide/">Claude Code and Codex setup guide</a>.</p>
+        <h2>Watch the rail unfold.</h2>
+        <p>The interactive rail and 20-second film preview the <a href="https://github.com/yessur3808/TokenRail#build-from-source">latest Mac source build</a>. The stable v0.8.0 downloads have the earlier design.</p>
         <div class="chapters">
-          <a href="assets/tokenrail.mp4#t=5.5" data-time="5.5"><span>0:05</span>Check when limits reset<svg aria-hidden="true"><use href="#play"/></svg></a>
-          <a href="assets/tokenrail.mp4#t=9.5" data-time="9.5"><span>0:09</span>Compare Gemini across tools<svg aria-hidden="true"><use href="#play"/></svg></a>
+          <a href="assets/tokenrail.mp4#t=5.5" data-time="5.5"><span>0:05</span>Check the Claude reset time<svg aria-hidden="true"><use href="#play"/></svg></a>
+          <a href="assets/tokenrail.mp4#t=9.5" data-time="9.5"><span>0:09</span>Compare new and cached tokens<svg aria-hidden="true"><use href="#play"/></svg></a>
           <a href="assets/tokenrail.mp4#t=13" data-time="13"><span>0:13</span>Choose which models appear<svg aria-hidden="true"><use href="#play"/></svg></a>
         </div>
       </div>
@@ -126,8 +131,8 @@
       <h2>Questions?</h2>
       <div>
         <details id="versions">
-          <summary>What’s new in TokenRail 0.8.0?</summary>
-          <p><a href="https://github.com/yessur3808/TokenRail/releases/tag/v0.8.0">Version 0.8.0</a> adds Ubuntu desktop packages, Minimal view and individual visibility controls. On Mac, the optional local sync helper adds account limits and reset times when available.</p>
+          <summary>Which version am I downloading?</summary>
+          <p><a href="https://github.com/yessur3808/TokenRail/releases/tag/v0.8.0">Version 0.8.0</a> is the stable release for Mac and Ubuntu. The <a href="https://github.com/yessur3808/TokenRail#build-from-source">source build</a> adds the animated orb, glass backgrounds, gradient rings and updated Mac settings.</p>
         </details>
         <details>
           <summary>How do I install TokenRail on Ubuntu?</summary>
@@ -135,15 +140,19 @@
         </details>
         <details>
           <summary>How do I install TokenRail on a Mac?</summary>
-          <p>Unzip TokenRail, move it into Applications and open it. Hover over the orb halfway down the right edge of your main display. Click a model to keep its details open. The app is ad hoc signed and isn’t notarized by Apple. See the <a href="https://github.com/yessur3808/TokenRail#install">installation guide</a> for verification instructions.</p>
+          <p>Unzip TokenRail, move it into Applications and open it. Hover over the handle halfway down the right edge of your main display. Click a model to keep its details open. The app is ad hoc signed and isn’t notarized by Apple. See the <a href="https://github.com/yessur3808/TokenRail#install">installation guide</a> for verification instructions.</p>
         </details>
         <details>
           <summary>Which tools can I track?</summary>
-          <p>TokenRail reads local logs from Claude Code, Codex CLI, Gemini CLI and <a href="https://github.com/yessur3808/TokenRail#connect-a-model">other agents</a>. On Mac, for Cursor and Antigravity use the optional <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/sync">local sync helper</a>. For Ollama, send the response through <code>tokenrail tap</code> to record usage.</p>
+          <p>TokenRail reads local logs from Claude Code, Codex CLI, Gemini CLI and <a href="https://github.com/yessur3808/TokenRail#connect-a-model">other agents</a>. For Cursor and Antigravity, use the Mac source build with the optional <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/sync">local sync helper</a>. For Ollama, send the response through <code>tokenrail tap</code> to record usage.</p>
         </details>
         <details>
           <summary>What do the rings measure?</summary>
-          <p>Set a daily spending or token budget to see how much you’ve used. On Mac, for imported models without a budget, the sync helper can supply a shared account percentage and reset time. Antigravity combines reasoning modes under one model and shows new tokens when quota data is unavailable.</p>
+          <p>Each ring shows the share of a known limit you’ve used. Budget and Cap are limits you set. Weekly and Session are shared provider limits available through the optional sync helper in the Mac source build. If a fresh limit is missing, the preview shows new tokens without a ring. Hover to see the total including cache reads. <a href="./usage-guide/">How to read the numbers →</a></p>
+        </details>
+        <details>
+          <summary>What happens when I’m offline?</summary>
+          <p>Local logs and budgets still work. In the source build, the Mac sync helper retries when you reconnect. Older readings are marked Cached and stay out of the live rings.</p>
         </details>
         <details>
           <summary>Where does my data go?</summary>
@@ -163,7 +172,7 @@
   <dialog id="demo" aria-label="TokenRail walkthrough">
     <form method="dialog"><button aria-label="Close video" autofocus>×</button></form>
     <video controls playsinline preload="none" poster="assets/tokenrail.jpg" src="assets/tokenrail.mp4" aria-label="TokenRail demonstration with instrumental music" aria-describedby="transcript"></video>
-    <div id="transcript">Hover at the screen edge to reveal usage rings. Hover over Claude to check its reset time. Gemini’s badges distinguish Cursor and Antigravity. In Models, turn off a row to hide it.</div>
+    <div id="transcript">Mac source preview with sample data. Hover over the orb to reveal the rail. Check the Claude session reset, compare Gemini in Cursor and Antigravity, then hide a model in Settings.</div>
     <a href="assets/tokenrail.mp4" download>Download video</a>
   </dialog>
 </body>

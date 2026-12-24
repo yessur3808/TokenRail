@@ -1,34 +1,70 @@
 <svg viewBox="0 0 1040 760" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none">
   <defs>
-    <linearGradient id="violet" x1=".28" y1=".29" x2=".88" y2=".78">
-      <stop stop-color="#1a0f3f"/><stop offset=".31" stop-color="#50329e"/><stop offset=".68" stop-color="#160e41"/><stop offset="1" stop-color="#070923"/>
-    </linearGradient>
-    <linearGradient id="orchid" x1=".52" y1=".15" x2=".83" y2=".41">
-      <stop stop-color="#7e47f9"/><stop offset=".3" stop-color="#f4a8df"/><stop offset=".52" stop-color="#b381ff"/><stop offset="1" stop-color="#35158c"/>
-    </linearGradient>
-    <linearGradient id="iris" x1=".6" y1=".32" x2=".86" y2=".72">
-      <stop stop-color="#cfbafa"/><stop offset=".28" stop-color="#926eff"/><stop offset=".77" stop-color="#282ca7"/><stop offset="1" stop-color="#0f0c34"/>
-    </linearGradient>
-    <linearGradient id="aqua" x1=".48" y1=".56" x2="1" y2=".95">
-      <stop stop-color="#a4f2fc"/><stop offset=".21" stop-color="#659cff"/><stop offset=".6" stop-color="#3d49d3"/><stop offset="1" stop-color="#100e4b"/>
-    </linearGradient>
-    <linearGradient id="ink" x1=".76" y1="1" x2="1" y2=".13">
-      <stop stop-color="#0d0b25"/><stop offset=".6" stop-color="#5033d4"/><stop offset="1" stop-color="#a893ff"/>
-    </linearGradient>
-    <linearGradient id="shade" x2=".78" y2=".4">
-      <stop offset=".16" stop-color="#08090e"/><stop offset=".5" stop-color="#08090e" stop-opacity=".8"/><stop offset="1" stop-color="#08090e" stop-opacity="0"/>
-    </linearGradient>
-    <radialGradient id="glow" cx=".85" cy=".38" r=".66">
-      <stop stop-color="#7742de"/><stop offset="1" stop-color="#08090e"/>
+    <radialGradient id="haze" cx="83%" cy="50%" r="70%">
+      <stop stop-color="#353091"/>
+      <stop offset=".55" stop-color="#1e144c"/>
+      <stop offset="1" stop-color="#08090e"/>
     </radialGradient>
+    <filter id="glow" x="-25%" y="-25%" width="150%" height="150%"><feGaussianBlur stdDeviation="14"/></filter>
+    <g id="filaments" fill="none">
+      <path stroke="#ff4c8e" d="M50 840C630 560 395 725 645 290S920 -96 1120 32"/>
+      <path stroke="#fc4d92" d="M58 840C631 555 401 723 649 292S921 -86 1120 33"/>
+      <path stroke="#f84e96" d="M66 840C633 551 407 721 652 294S922 -76 1120 35"/>
+      <path stroke="#f54f9b" d="M74 840C634 546 414 719 656 297S923 -65 1120 36"/>
+      <path stroke="#f2509f" d="M82 840C636 541 420 718 659 299S924 -55 1120 37"/>
+      <path stroke="#ee50a3" d="M90 840C637 537 426 716 663 301S925 -45 1120 38"/>
+      <path stroke="#eb51a7" d="M98 840C638 532 432 714 666 303S926 -35 1120 40"/>
+      <path stroke="#e752ab" d="M106 840C640 528 439 712 670 306S927 -25 1120 41"/>
+      <path stroke="#e453af" d="M114 840C641 523 445 710 673 308S928 -15 1120 42"/>
+      <path stroke="#e154b4" d="M122 840C642 518 451 708 677 310S929 -4 1120 43"/>
+      <path stroke="#dd55b8" d="M130 840C644 514 457 706 680 312S930 6 1120 45"/>
+      <path stroke="#da56bc" d="M138 840C645 509 463 705 684 314S931 16 1120 46"/>
+      <path stroke="#d757c0" d="M146 840C647 504 470 703 687 317S932 26 1120 47"/>
+      <path stroke="#d358c4" d="M154 840C648 500 476 701 691 319S933 36 1120 48"/>
+      <path stroke="#d058c9" d="M161 840C649 495 482 699 694 321S935 47 1120 50"/>
+      <path stroke="#cc59cd" d="M169 840C651 491 488 697 698 323S936 57 1120 51"/>
+      <path stroke="#c95ad1" d="M177 840C652 486 495 695 701 326S937 67 1120 52"/>
+      <path stroke="#c65bd5" d="M185 840C654 481 501 694 705 328S938 77 1120 53"/>
+      <path stroke="#c25cd9" d="M193 840C655 477 507 692 708 330S939 87 1120 55"/>
+      <path stroke="#bf5dde" d="M201 840C656 472 513 690 712 332S940 98 1120 56"/>
+      <path stroke="#bc5ee2" d="M209 840C658 467 519 688 715 334S941 108 1120 57"/>
+      <path stroke="#b85fe6" d="M217 840C659 463 526 686 719 337S942 118 1120 58"/>
+      <path stroke="#b560ea" d="M225 840C661 458 532 684 722 339S943 128 1120 60"/>
+      <path stroke="#b160ee" d="M233 840C662 454 538 682 726 341S944 138 1120 61"/>
+      <path stroke="#ae61f2" d="M241 840C663 449 544 681 729 343S945 148 1120 62"/>
+      <path stroke="#ab62f7" d="M249 840C665 444 551 679 733 346S946 159 1120 63"/>
+      <path stroke="#a763fb" d="M257 840C666 440 557 677 736 348S947 169 1120 65"/>
+      <path stroke="#a464ff" d="M265 840C668 435 563 675 740 350S948 179 1120 66"/>
+      <path stroke="#a069ff" d="M273 840C669 430 569 673 744 352S949 189 1120 67"/>
+      <path stroke="#9c6eff" d="M281 840C670 426 575 671 747 354S950 199 1120 69"/>
+      <path stroke="#9973ff" d="M289 840C672 421 582 669 751 357S951 210 1120 70"/>
+      <path stroke="#9578ff" d="M297 840C673 416 588 668 754 359S952 220 1120 71"/>
+      <path stroke="#917dff" d="M305 840C674 412 594 666 758 361S953 230 1120 72"/>
+      <path stroke="#8d82ff" d="M313 840C676 407 600 664 761 363S954 240 1120 74"/>
+      <path stroke="#8987ff" d="M321 840C677 403 607 662 765 366S955 250 1120 75"/>
+      <path stroke="#858cff" d="M329 840C679 398 613 660 768 368S956 260 1120 76"/>
+      <path stroke="#8291ff" d="M337 840C680 393 619 658 772 370S957 271 1120 77"/>
+      <path stroke="#7e96ff" d="M345 840C681 389 625 656 775 372S958 281 1120 79"/>
+      <path stroke="#7a9bff" d="M353 840C683 384 631 655 779 374S959 291 1120 80"/>
+      <path stroke="#76a0ff" d="M361 840C684 379 638 653 782 377S960 301 1120 81"/>
+      <path stroke="#72a5ff" d="M369 840C686 375 644 651 786 379S961 311 1120 82"/>
+      <path stroke="#6faaff" d="M376 840C687 370 650 649 789 381S963 322 1120 84"/>
+      <path stroke="#6bafff" d="M384 840C688 366 656 647 793 383S964 332 1120 85"/>
+      <path stroke="#67b4ff" d="M392 840C690 361 663 645 796 386S965 342 1120 86"/>
+      <path stroke="#63b9ff" d="M400 840C691 356 669 644 800 388S966 352 1120 87"/>
+      <path stroke="#5fbeff" d="M408 840C692 352 675 642 803 390S967 362 1120 89"/>
+      <path stroke="#5cc3ff" d="M416 840C694 347 681 640 807 392S968 373 1120 90"/>
+      <path stroke="#58c8ff" d="M424 840C695 342 687 638 810 394S969 383 1120 91"/>
+      <path stroke="#54cdff" d="M432 840C697 338 694 636 814 397S970 393 1120 92"/>
+      <path stroke="#50d2ff" d="M440 840C698 333 700 634 817 399S971 403 1120 94"/>
+      <path stroke="#4cd7ff" d="M448 840C699 329 706 632 821 401S972 413 1120 95"/>
+      <path stroke="#48dcff" d="M456 840C701 324 712 631 824 403S973 423 1120 96"/>
+      <path stroke="#45e1ff" d="M464 840C702 319 719 629 828 406S974 434 1120 97"/>
+      <path stroke="#41e6ff" d="M472 840C704 315 725 627 831 408S975 444 1120 99"/>
+      <path stroke="#3debff" d="M480 840C705 310 731 625 835 410S976 454 1120 100"/>
+    </g>
   </defs>
-  <path fill="url(#glow)" d="M0 0h1040v760H0z"/>
-  <g stroke="#eee5ff" stroke-opacity=".23">
-    <path fill="url(#violet)" d="M20 785C760 556 309 152 1009-60h108v900Z"/>
-    <path fill="url(#orchid)" d="M105 785C738 649 447 198 1077-21v864Z"/>
-    <path fill="url(#iris)" d="M160 800C773 666 521 212 1107 73v764Z"/>
-    <path fill="url(#aqua)" d="M340 795C844 661 570 319 1099 237v599Z"/>
-    <path fill="url(#ink)" d="M405 810C960 699 595 409 1123 345v499Z"/>
-  </g>
-  <path fill="url(#shade)" d="M0 0h1040v760H0z"/>
+  <path fill="url(#haze)" d="M0 0h1040v760H0z"/>
+  <use href="#filaments" stroke-width="9" opacity=".75" filter="url(#glow)"/>
+  <use href="#filaments" stroke-width="1.15" opacity=".71"/>
 </svg>

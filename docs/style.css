@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   --bg: #08090e;
-  --mint: #70f6d1;
+  --mint: #64efff;
   --muted: #a4a5b2;
   --line: #ffffff1f;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
@@ -41,6 +41,7 @@ nav a:hover, footer a:hover, .compat a:hover { color: var(--mint) }
 h1, h2 { font-weight: 650; letter-spacing: -.034em; text-wrap: balance }
 h1 { font-size: clamp(60px, 6.45vw, 94px); line-height: 1.01 }
 h1 span { color: var(--mint) }
+.hero h1 span { background: linear-gradient(110deg,#71f5ff 15%,#9ac5ff 54%,#c8a1ff); background-clip: text; -webkit-text-fill-color: transparent }
 p { color: #bcbecb; line-height: 1.55; font-size: 18px; letter-spacing: -.01em }
 .intro p { max-width: 24em; font-size: clamp(18px, 1.5vw, 22px); margin: 25px 0 34px; text-wrap: pretty }
 .actions { gap: 14px }
@@ -57,36 +58,79 @@ p { color: #bcbecb; line-height: 1.55; font-size: 18px; letter-spacing: -.01em }
 .compat a { white-space: nowrap; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: #ffffff60 }
 .preview {
   --row: clamp(52px, 4.8vw, 70px);
-  --width: calc(var(--row) * 1.94);
+  --width: calc(var(--row) * 1.88);
+  --glass: #171628d9;
+  --muted-text: #c9cbdf;
+  --guide: #f8f8fa77;
+  --pink: #ff528e;
+  --violet: #b58aff;
+  --blue: #48f4ff;
+  --active: #ffffff15;
   position: relative; height: calc(var(--row) * 6.1); width: 100%; justify-self: end;
   font-size: calc(var(--row) * .255);
 }
-.hint { position: absolute; right: 0; bottom: -40px; color: #f1ebffdc; text-shadow: 0 1px 6px #130533 }
-.rail, .card { position: absolute; top: 50%; transform: translateY(-50%); border: 1px solid #ffffff24; box-shadow: 0 25px 55px -6px #05031260, 0 4px 12px #02010b30 }
-.rail { right: 0; width: var(--width); border-radius: 1.45em; background: #141519; padding: .1em .33em .55em }
-.rail-top { justify-content: space-between; padding: .6em .42em .6em .55em; font-weight: 550; font-size: .92em; border-bottom: 1px solid var(--line); margin-bottom: .25em }
-.rail-top button { display: grid; place-items: center; height: 2.12em; width: 2.12em; border-radius: 50%; background: #25262c; font-size: 1.08em }
-.rail-top button svg { width: 1.36em; height: 1.36em }
-#refresh svg { fill: none }
-.rail-top button:hover, #settings[aria-expanded=true] { background: #3a3941 }
-#rows button { width: 100%; height: var(--row); display: flex; align-items: center; gap: .4em; padding-left: .3em; font-weight: 600; font-size: 1.02em; border-radius: 1em; font-variant-numeric: tabular-nums; letter-spacing: -.02em }
-#rows [aria-pressed=true] { background: #ffffff0f }
-#rows small { display: block; font-size: .72em; color: #c1c1cb; font-weight: 500 }
-.ring { width: 2.65em; height: 2.65em; position: relative; display: grid; place-items: center; flex: none }
-.ring svg { position: absolute; inset: 0; height: 100%; width: 100%; transform: rotate(-90deg); stroke-width: 3; fill: none }
-.ring img { width: 58% }
-.ring .badge { position: absolute; bottom: -6%; left: -6%; width: 48%; border: 2px solid #141519; padding: 5%; border-radius: 50%; background: #30313a }
-.card { right: calc(var(--width) + .8em); width: min(20em, 100% - var(--width) - .8em); background: #1a1b20; border-radius: 1.35em; padding: 1.24em 1.3em }
-#info { top: calc(50% + clamp(-1.5 * var(--row), var(--offset, 0px), 1.5 * var(--row))); transition: top .24s cubic-bezier(.2,.75,.2,1) }
-.card strong { letter-spacing: -.02em; font-weight: 600; font-size: 1.06em }
+.preview.light {
+  --glass: #edf0f8ed; --muted-text: #40495a; --guide: #60739183;
+  --pink: #ae106a; --violet: #5322ce; --blue: #0054b5;
+  --active: #6740bd18; color: #151922;
+}
+.rail, .card, .handle {
+  position: absolute; top: 50%; transform: translateY(-50%);
+  background: var(--glass); backdrop-filter: blur(24px) saturate(125%);
+  border: 1px solid #ffffff29; box-shadow: 0 22px 54px -8px #05031250;
+}
+.rail { right: 0; width: var(--width); border-radius: 1.45em; padding: .1em .33em .55em }
+.rail-top { justify-content: space-between; padding: .53em .42em .4em .55em; margin-bottom: .2em }
+.rail-top button { display: grid; place-items: center; height: 2.12em; width: 2.12em; border-radius: 50%; color: var(--muted-text) }
+.rail-top button svg { width: 1.22em; height: 1.22em }
+#refresh svg, #tint svg { fill: none }
+.rail-top button:hover, #settings[aria-expanded=true], #rows [aria-pressed=true] { background: var(--active) }
+#rows button { width: 100%; height: var(--row); display: flex; align-items: center; justify-content: space-evenly; font-weight: 400; font-size: 1.16em; border-radius: .84em; font-variant-numeric: tabular-nums; letter-spacing: -.04em }
+#rows small { display: block; font-size: .62em; color: var(--muted-text); font-weight: 500; letter-spacing: 0; margin-top: .1em }
+.reading { flex: 1 }
+.ring { width: 2.64em; height: 2.64em; position: relative; display: grid; place-items: center; flex: none; border-radius: 50% }
+.ring svg { position: absolute; inset: 0; height: 100%; width: 100%; fill: var(--blue) }
+.ring img { width: 54% }
+.ring .badge { position: absolute; bottom: -2%; left: -2%; width: 42%; padding: 5%; border-radius: 50%; background: #30313a }
+.light .ring { background: #fff9 }
+.light .ring img:not(.badge), .light img[src$="cursor.svg"] { filter: brightness(.12) }
+.light .ring .badge { background: white }
+.card { right: calc(var(--width) - 1px); width: min(20em, 100% - var(--width)); border-radius: 1.25em 0 0 1.25em; padding: 1.25em; border-right: none; box-shadow: -20px 16px 56px -12px #05031242 }
+#info { top: calc(50% + clamp(-1.32 * var(--row), var(--offset, 0px), 1.32 * var(--row))); transition: top .38s cubic-bezier(.2,.85,.2,1) }
+.card strong { letter-spacing: -.02em; font-weight: 550; font-size: 1.06em }
+.card p { color: inherit; font-size: .88em; margin-top: .5em }
 dl { display: flex; gap: .6em; margin: 1em 0; justify-content: space-between }
 dl div { flex: 1 }
-dt, .note { color: #bcbcc8; font-size: .82em; letter-spacing: -.012em }
-dd { font-size: 1.6em; font-weight: 600; letter-spacing: -.035em; margin-top: .12em }
-.note { padding-top: 1em; border-top: 1px solid var(--line) }
+dt, .note { color: var(--muted-text); font-size: .82em; letter-spacing: -.012em }
+dd { font-size: 1.6em; font-weight: 400; letter-spacing: -.035em; margin-top: .12em; font-variant-numeric: tabular-nums }
+dl div:last-child dd { color: var(--blue) }
+.note { padding-top: 1em; border-top: 1px solid var(--guide) }
 #toggles { margin-top: .7em }
 label { justify-content: space-between; cursor: pointer; padding: .55em 0; font-size: .88em }
-input { accent-color: var(--mint); width: 1.3em; height: 1.3em; cursor: pointer }
+input { accent-color: #6986ff; width: 1.3em; height: 1.3em; cursor: pointer }
+.hint { display: flex; justify-content: flex-end; align-items: center; gap: 9px; position: absolute; right: 0; bottom: -60px; color: #e9e9fa; width: 100% }
+.hint button { display: flex; align-items: center; gap: 6px; padding: 0 12px; height: 35px; border-radius: 22px; border: 1px solid #ffffff30; background: #101120ad }
+.hint button:hover { background: #303045 }
+.hint > span { margin-left: 6px; color: #cacbe0 }
+#tint svg { width: 16px; height: 16px }
+.orb { display: block; width: 2.1em; aspect-ratio: 1; background: url(assets/orb.png) 0 0 / 1200% 1000%; animation: strandX .4s steps(12) infinite, strandY 4s steps(10) infinite }
+.handle { width: 2.5em; padding: .65em .2em; border-radius: 1.25em 0 0 1.25em; right: 0; opacity: 0; pointer-events: none }
+.replaying .handle { animation: handle 2s both }
+.replaying .rail { animation: unfold 2s both; transform-origin: right center }
+.replaying #info { animation: attach 2s both }
+@keyframes strandX { to { background-position-x: 109.090909% } }
+@keyframes strandY { to { background-position-y: 111.111111% } }
+@keyframes handle { 0%,12%,62%,100% { opacity: 0 } 20%,51% { opacity: 1 } }
+@keyframes unfold {
+  0%, 87%, 100% { transform: translateY(-50%) scale(1); opacity: 1 }
+  17%, 52% { transform: translateY(-50%) scale(.32,.15); opacity: 0 }
+  71% { transform: translateY(-50%) scale(1.01,1.025); opacity: 1 }
+}
+@keyframes attach { 0%,100% { opacity: 1 } 9%,79% { opacity: 0 } }
+@media(prefers-reduced-motion: reduce) {
+  .orb { animation: none }
+  #replay { display: none }
+}
 .tools { border-block: 1px solid var(--line); background: #0c0d12 }
 .tools .wrap { justify-content: space-between; min-height: 123px; gap: 14px }
 .tools span { gap: 9px; color: #c5c5ce; font-size: clamp(16px,1.55vw,23px); font-weight: 550; letter-spacing: -.025em; white-space: nowrap }
@@ -135,7 +179,7 @@ body:has(dialog[open]) { overflow: hidden }
   .actions { justify-content: center }
   .hero::before { inset: auto 0 0; height: 57%; width: 100% }
   .preview { --row: 62px; width: min(100%, 510px); justify-self: center }
-  .hint { width: 100%; text-align: center }
+  .hint { justify-content: center }
   .tools .wrap { display: grid; grid-template-columns: repeat(3, 1fr); padding-block: 32px; gap: 28px 12px }
   .tools span { justify-content: center; font-size: 18px }
   .split { grid-template-columns: 1fr; max-width: 650px; gap: 28px }
@@ -149,7 +193,7 @@ body:has(dialog[open]) { overflow: hidden }
   .github { padding: 8px 12px }
   .brand { font-size: 20px; gap: 5px }
   .brand img { width: 36px; height: 36px }
-  .stage { padding: 42px 0 80px; gap: 52px }
+  .stage { padding: 42px 0 92px; gap: 52px }
   h1 { font-size: 12.1vw }
   .intro p { font-size: 17px; margin-block: 20px 26px; max-width: 360px }
   .actions { gap: 10px }
@@ -158,7 +202,12 @@ body:has(dialog[open]) { overflow: hidden }
   .primary svg { width: 18px; height: 18px }
   .compat { margin-top: 15px; font-size: 12px }
   .preview { --row: clamp(44px,12.4vw,61px); font-size: min(3.15vw,16px) }
-  .card { padding: 1.1em 1em; right: calc(var(--width) + .62em) }
+  .card { padding: 1.1em 1em }
+  .hint { font-size: 12px; gap: 6px }
+  .hint button { padding-inline: 9px }
+  #models label { font-size: max(11px, .88em) }
+  .preview dt, .preview .note { font-size: max(10px, .90em) }
+  #rows small { font-size: max(10px, .67em) }
   .note { line-height: 1.4 }
   .tools .wrap { grid-template-columns: 1fr 1fr; gap: 24px 10px; padding-inline: 4% }
   .tools span { font-size: 16px; justify-content: flex-start }
@@ -170,8 +219,8 @@ body:has(dialog[open]) { overflow: hidden }
   dialog { border-radius: 14px }
 }
 @media(max-width: 375px) {
-  .compat b:last-of-type { display: none }
-  .compat a { display: block; margin-top: 5px }
+  .compat { font-size: 11px }
+  .compat b { margin-inline: 2px }
   .button { padding-inline: 2.5vw }
 }
 @media(prefers-reduced-motion: reduce) {

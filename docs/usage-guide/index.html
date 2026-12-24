@@ -56,10 +56,10 @@ tokenrail sync
 tokenrail status --verbose</code></pre>
     <p>If a session is missing, compare the paths shown by <code>agents</code> with your agent’s actual log folder. Custom locations can depend on <code>CLAUDE_CONFIG_DIR</code> or <code>CODEX_HOME</code>. Save or close settings to refresh the panel.</p>
     <h2>3. Set a daily budget</h2>
-    <p>On Mac, open Token costs. On Ubuntu, click a model name in settings. To track tokens, set the spending limit to zero and choose a token limit. With a 100,000-token limit, 25,000 processed tokens fill a quarter of the ring. The budget is a visual guide and won’t stop requests.</p>
+    <p>On Mac, open Token costs in v0.8.0 or Costs in the source build. On Ubuntu, click a model name in settings. To track tokens, set the spending limit to zero and choose a token limit. With a 100,000-token limit, 25,000 processed tokens fill a quarter of the ring. The budget is a visual guide and won’t stop requests.</p>
     <p>For a cost estimate, enter the model’s prices per million input, output, cache-read and cache-write tokens. Without rates or a direct charge, spending can show zero even when tokens are increasing.</p>
     <h2>Why do usage percentages differ?</h2>
-    <p>A daily budget measures a limit you set. On Mac, the optional <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/sync">local sync helper</a> can instead display a shared account quota and its reset time for imported models without a custom limit. Several models may share that percentage. If a quota is unavailable, version 0.8.1 shows local token counts. Cached percentages are labeled with the time they were recorded.</p>
+    <p>A daily budget measures a limit you set. In the <a href="https://github.com/yessur3808/TokenRail#build-from-source">Mac source build</a>, the optional <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/sync">local sync helper</a> can instead display a shared account quota and its reset time for imported models without a custom limit. Several models may share that percentage. The rail switches to local counts when the quota resets or the reading is 15 minutes old, whichever comes first. A cached percentage keeps its timestamp and never fills a live ring.</p>
     <p>For these imports, new tokens exclude cache reads. For example, 1,000 uncached input tokens, 250 output tokens and 300 cache reads give 1,250 new tokens and 1,550 processed tokens.</p>
     <p><a href="../demo/">Watch the 20-second Mac walkthrough →</a></p>
   </main>

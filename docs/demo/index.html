@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TokenRail demo — AI usage rings and reset times on Mac</title>
-  <meta name="description" content="Watch the 20-second TokenRail walkthrough. See Claude quota resets, compare Gemini in Cursor and Antigravity, and choose which models appear in Minimal view.">
+  <meta name="description" content="Watch the 20-second Mac source preview. Check the Claude session reset, see new and cached tokens for Gemini, and choose which models appear on the rail.">
   <link rel="canonical" href="https://yessur3808.github.io/TokenRail/demo/">
   <meta name="robots" content="index,follow,max-image-preview:large,max-video-preview:-1">
   <meta name="theme-color" content="#08090e">
   <meta property="og:title" content="TokenRail demo — AI usage rings and reset times on Mac">
-  <meta property="og:description" content="Watch the 20-second TokenRail walkthrough. See Claude quota resets, compare Gemini in Cursor and Antigravity, and choose which models appear in Minimal view.">
+  <meta property="og:description" content="Watch the 20-second Mac source preview. Check the Claude session reset, see new and cached tokens for Gemini, and choose which models appear on the rail.">
   <meta property="og:url" content="https://yessur3808.github.io/TokenRail/demo/">
   <meta property="og:site_name" content="TokenRail">
   <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg">
@@ -23,9 +23,9 @@
   "@context": "https://schema.org",
   "@type": "VideoObject",
   "name": "TokenRail demo — AI usage rings and reset times on Mac",
-  "description": "Watch the 20-second TokenRail walkthrough. See Claude quota resets, compare Gemini in Cursor and Antigravity, and choose which models appear in Minimal view.",
+  "description": "Watch the 20-second Mac source preview. Check the Claude session reset, see new and cached tokens for Gemini, and choose which models appear on the rail.",
   "thumbnailUrl": "https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg",
-  "uploadDate": "2026-12-24T03:34:41Z",
+  "uploadDate": "2026-12-24T09:31:00Z",
   "duration": "PT20S",
   "contentUrl": "https://yessur3808.github.io/TokenRail/assets/tokenrail.mp4"
 }
@@ -45,8 +45,26 @@
   <main class="wrap guide">
     <h1>TokenRail <span>in 20 seconds.</span></h1>
     <video controls playsinline preload="none" poster="../assets/tokenrail.jpg" src="../assets/tokenrail.mp4" aria-label="TokenRail for Mac in Minimal view with sample data" aria-describedby="summary"></video>
-    <p id="summary">On Mac, hover over the orb to open TokenRail. The Claude card shows when a shared quota resets. The small badges distinguish Gemini in Cursor and Antigravity. In Models, hide a row to simplify the rail while keeping its usage in totals.</p>
-    <p>This demo uses sample data. Account windows require the optional local sync helper. <a href="../usage-guide/">Set up your own models →</a></p>
+    <p id="summary">This film uses sample data in the <a href="https://github.com/yessur3808/TokenRail#build-from-source">current Mac source build</a>. The stable v0.8.0 downloads have the earlier interface.</p>
+    <div class="chapters">
+      <a href="#t=2.5" data-time="2.5"><span>0:02</span>Hover over the orb to open the rail</a>
+      <a href="#t=5.5" data-time="5.5"><span>0:05</span>Check the shared Claude session limit and reset time</a>
+      <a href="#t=9.5" data-time="9.5"><span>0:09</span>Compare Gemini across tools and check cache reads</a>
+      <a href="#t=13" data-time="13"><span>0:13</span>Hide a model while keeping its totals</a>
+    </div>
+    <script>
+      const video = document.querySelector('video');
+      for (const link of document.querySelectorAll('[data-time]')) {
+        link.addEventListener('click', event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          video.currentTime = Number(link.dataset.time);
+          video.play().catch(() => {});
+          video.scrollIntoView({block: 'center'});
+        });
+      }
+    </script>
+    <p>To see a provider quota, use the Mac source build with the optional sync helper. <a href="../usage-guide/">Set up your own models →</a></p>
   </main>
   <footer class="wrap">
     <a class="brand" href="../"><img width="34" height="34" src="../assets/TokenRail.svg" alt="">TokenRail</a>
