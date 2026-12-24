@@ -527,7 +527,8 @@ define_class!(
                 .unwrap_or(1.0 / 120.0);
 
             let still_active = self.ivars().anim.borrow_mut().step(dt);
-            if !still_active {
+            let entering = self.advance_space_entry(now);
+            if !still_active && !entering {
                 self.stop_timer();
                 self.sync_window_frame(true);
             } else {
@@ -907,7 +908,7 @@ impl Rail {
     }
 
     fn start_or_stop_timer(&self) {
-        if self.ivars().anim.borrow().is_idle() {
+        if self.ivars().anim.borrow().is_idle() && !self.ivars().desktop.entering() {
             self.stop_timer();
             return;
         }
@@ -1603,10 +1604,14 @@ fn new_panel(mtm: MainThreadMarker, data: Data) -> (Retained<Panel>, Retained<Ra
     window.setOpaque(false);
     window.setHasShadow(false);
     window.setBackgroundColor(Some(&NSColor::clearColor()));
+    // A stationary all-Spaces panel is composited back at full strength
+    // before the Space notification arrives. Move this one panel instead.
+    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     window.setCollectionBehavior(
-        NSWindowCollectionBehavior::CanJoinAllSpaces
+        NSWindowCollectionBehavior::MoveToActiveSpace
+            | NSWindowCollectionBehavior::CanJoinAllApplications
             | NSWindowCollectionBehavior::FullScreenAuxiliary
-            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::Transient
             | NSWindowCollectionBehavior::IgnoresCycle,
     );
     window.setAcceptsMouseMovedEvents(true);

@@ -128,6 +128,7 @@ Choose **Settings → Rail → Layout**. **Detailed** shows names and sources. *
 - Drag the orb or rail to the left, right or top edge. Top docking opens downward. Under **Desktop → Display**, choose **Main**, **Follow** for the screen under the pointer, **Fixed** for a particular monitor or **All**. Click the monitor name to cycle through connected displays.
 - **Default** keeps ledger order. **Recent** uses the latest recorded activity. **Near limit** puts the highest known percentage first. Matching account readings share a ring by default. Disable **Group shared quotas** to show separate models. Antigravity modes still share one counter per base model.
 - **Adaptive orb** shifts color and speed as the fullest visible meter crosses 75%, 90% and 100%. Reduce Motion keeps it still. Unknown limits don't affect the color.
+- When you switch macOS Spaces, the rail fades in from its docked edge on the new desktop. The other display stays in place. Enable **Reduce Motion** in macOS to skip the transition.
 - Enable **Control+Option+T** to expand or collapse the rail. **Focus mode** hides it when macOS signals fullscreen or presentation mode. Windowed slide shows may not signal either state.
 
 ### Forecasts, history and alerts

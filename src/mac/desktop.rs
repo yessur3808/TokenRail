@@ -134,9 +134,15 @@ pub(super) struct Desktop {
     poll: RefCell<Option<Retained<NSTimer>>>,
     shortcut: RefCell<Option<HotKey>>,
     updating: Cell<bool>,
+    presented: Cell<bool>,
+    entry: Cell<Option<Instant>>,
 }
 
 impl Desktop {
+    pub(super) fn entering(&self) -> bool {
+        self.entry.get().is_some()
+    }
+
     pub(super) fn is_owner(&self) -> bool {
         self.owner.is_none()
     }
@@ -394,7 +400,7 @@ impl Rail {
             self.sync_window_frame(true);
         }
         if let Some(window) = self.window() {
-            show(&window, !hidden);
+            self.show_panel(&window, !hidden);
         }
         let others = areas
             .into_iter()
@@ -472,7 +478,7 @@ impl Rail {
                 }
                 rail.sync_anim_and_paint();
             }
-            show(&window, !hidden);
+            rail.show_panel(&window, !hidden);
             mirrors.push((window, rail));
         }
         for (window, rail) in unused {
@@ -523,14 +529,80 @@ fn toggle(s: &mut State) -> bool {
     s.screen == Screen::Rail
 }
 
-fn show(window: &NSWindow, visible: bool) {
-    if window.isVisible() == visible {
-        return;
-    }
-    if visible {
+// Animate only the contents inside the docked frame. Moving the window
+// itself could make a sliver appear on an adjacent physical display.
+const ENTRY_SECONDS: f64 = 0.17;
+fn entry_pose(edge: Edge, elapsed: f64) -> (f64, NSPoint) {
+    let t = (elapsed / ENTRY_SECONDS).clamp(0., 1.);
+    let remaining = (1. - t).powi(3);
+    let inset = 7. * remaining;
+    // NSWindow's content view is unflipped. Moving its bounds origin
+    // shifts the glass, rail, and every orb layer together in reverse.
+    let origin = match edge {
+        Edge::Left => NSPoint::new(inset, 0.),
+        Edge::Right => NSPoint::new(-inset, 0.),
+        Edge::Top => NSPoint::new(0., -inset),
+    };
+    (1. - remaining, origin)
+}
+
+impl Rail {
+    fn show_panel(&self, window: &NSWindow, visible: bool) {
+        let desktop = &self.ivars().desktop;
+        if !visible {
+            if window.isVisible() {
+                window.orderOut(None);
+            }
+            if desktop.entry.take().is_some() {
+                self.apply_entry(window, ENTRY_SECONDS);
+            }
+            return;
+        }
+        // App activation and Space changes can be delivered together. Never
+        // fade a panel already in place or one on an unaffected display.
+        if window.isVisible() && window.isOnActiveSpace() {
+            return;
+        }
+        let returning = desktop.presented.replace(true);
+        let animate = returning && !self.ivars().anim.borrow().reduce_motion;
+        if animate {
+            self.apply_entry(window, 0.);
+            desktop.entry.set(Some(Instant::now()));
+        }
+        // Order without activating the app or changing the pin/editor state.
         window.orderFrontRegardless();
-    } else {
-        window.orderOut(None);
+        if animate {
+            self.start_or_stop_timer();
+        }
+    }
+
+    fn apply_entry(&self, window: &NSWindow, elapsed: f64) {
+        let edge = self.ivars().state.borrow().db.settings.edge;
+        let (opacity, origin) = entry_pose(edge, elapsed);
+        window.setAlphaValue(opacity);
+        if let Some(container) = window.contentView() {
+            container.setBoundsOrigin(origin);
+        }
+    }
+
+    pub(super) fn advance_space_entry(&self, now: Instant) -> bool {
+        let desktop = &self.ivars().desktop;
+        let Some(start) = desktop.entry.get() else {
+            return false;
+        };
+        let elapsed = if self.ivars().anim.borrow().reduce_motion {
+            ENTRY_SECONDS
+        } else {
+            now.saturating_duration_since(start).as_secs_f64()
+        };
+        if let Some(window) = self.window() {
+            self.apply_entry(&window, elapsed);
+            if elapsed < ENTRY_SECONDS {
+                return true;
+            }
+        }
+        desktop.entry.set(None);
+        false
     }
 }
 
@@ -614,6 +686,27 @@ impl Drop for HotKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_entry_eases_inward_and_finishes_exactly_at_the_dock() {
+        for (edge, start) in [
+            (Edge::Left, NSPoint::new(7., 0.)),
+            (Edge::Right, NSPoint::new(-7., 0.)),
+            (Edge::Top, NSPoint::new(0., -7.)),
+        ] {
+            assert_eq!(entry_pose(edge, 0.), (0., start));
+            let mut previous = 0.;
+            for frame in 1..=24 {
+                let (alpha, origin) = entry_pose(edge, frame as f64 / 120.);
+                assert!(alpha >= previous && alpha <= 1.);
+                assert!((origin.x - start.x * (1. - alpha)).abs() < 1e-8);
+                assert!((origin.y - start.y * (1. - alpha)).abs() < 1e-8);
+                previous = alpha;
+            }
+            assert_eq!(entry_pose(edge, ENTRY_SECONDS), (1., NSPoint::ZERO));
+            assert_eq!(entry_pose(edge, 1.), (1., NSPoint::ZERO));
+        }
+    }
 
     #[test]
     fn drag_snaps_to_nearest_supported_edge_in_screen_coordinates() {
