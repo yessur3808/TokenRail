@@ -870,6 +870,7 @@ fn toggle_switch(x: f64, y: f64, t: f64, alpha: f64) {
 }
 
 pub struct Canvas<'a> {
+    pub swipe: &'a swipe::Swipe,
     pub icons: &'a mut Icons,
     pub hits: &'a mut Vec<(NSRect, Action)>,
     pub canvas_w: f64,
@@ -1658,6 +1659,15 @@ impl Canvas<'_> {
         );
         let light = is_light();
 
+        let (offset, neighbor) = self.swipe.visuals();
+        let progress = offset.abs() / anim::SETTINGS_WIDTH;
+        let weight = |panel| {
+            let from = f64::from(s.panel == panel);
+            neighbor.map_or(from, |p| {
+                from + (f64::from(p.state.panel == panel) - from) * progress
+            })
+        };
+
         // Close (×) button with crisp vector strokes
         let close_hov = a.close_hover.value.clamp(0.0, 1.0);
         circle_a(
@@ -1704,19 +1714,19 @@ impl Canvas<'_> {
                 (265., "Insights", SettingsPanel::Insights),
             ] {
                 let box_rect = rect(ox + x, oy + HEADER_Y - 12., 74., 24.);
-                let selected = s.panel == panel;
+                let selected = weight(panel);
                 rounded_a(
                     box_rect,
                     9.,
-                    if selected { ACCENT } else { MUTE },
-                    tab_header_a * if selected { 0.20 } else { 0.09 },
+                    lerp_color(MUTE, ACCENT, selected),
+                    tab_header_a * (0.09 + 0.11 * selected),
                 );
                 mid_a(
                     title,
                     ox + x + 37.,
                     oy + HEADER_Y,
                     11.5,
-                    if selected { TEXT } else { DIM },
+                    lerp_color(DIM, TEXT, selected),
                     tab_header_a,
                     70.,
                 );
@@ -1747,8 +1757,18 @@ impl Canvas<'_> {
             );
             let pad = 3.0;
             let step = (SETTINGS_CONTENT_W - pad * 2.0) / 4.0;
-            let tab_pos = a.tab_pos.value.clamp(0.0, 3.0);
-            let tab_selected = f64::from(s.panel == SettingsPanel::Rail);
+            let mut tab_pos = a.tab_pos.value.clamp(0.0, 3.0);
+            if let Some(other) = neighbor
+                && other.state.panel == SettingsPanel::Rail
+            {
+                let end = other.anim.tab_pos.value;
+                tab_pos = if s.panel == SettingsPanel::Rail {
+                    tab_pos + (end - tab_pos) * progress
+                } else {
+                    end
+                };
+            }
+            let tab_selected = weight(SettingsPanel::Rail);
 
             // Hover tint on inactive tabs
             for (i, hover) in a.tab_hover.iter().enumerate() {
@@ -1972,37 +1992,59 @@ impl Canvas<'_> {
             anim::SETTINGS_WIDTH,
             FOOTER_DIVIDER_Y - 84.0,
         ));
-        let swap = a.settings_swap.value.clamp(0.0, 1.0);
-        let dir = a.settings_slide_dir;
-        if let Some(prev) = a.settings_prev
-            && swap < 0.999
-        {
-            let out_a = smoothstep(0.40, 0.0, swap) * alpha;
-            let dx = -dir * 8.0 * swap;
-            self.paint_settings_body(s, a, update, prev, ox + dx, oy, out_a, false);
-        }
+        if offset.abs() > 0.01 && neighbor.is_some_and(swipe::Preview::paging) {
+            // List gestures move only the rows, leaving headings, totals and pager anchored.
+            self.paint_settings_body(s, a, update, s.screen, ox, oy, alpha, interactive);
+        } else if offset.abs() > 0.01 {
+            // Restore clicks on the incoming controls as the slide comes to rest.
+            let ready = interactive && self.swipe.settling() && offset.abs() < 8.;
+            self.paint_settings_body(s, a, update, s.screen, ox + offset, oy, alpha, ready);
+            if let Some(other) = neighbor {
+                let x = ox + offset - offset.signum() * anim::SETTINGS_WIDTH;
+                self.paint_settings_body(
+                    &other.state,
+                    &other.anim,
+                    update,
+                    other.state.screen,
+                    x,
+                    oy,
+                    alpha,
+                    false,
+                );
+            }
+        } else {
+            let swap = a.settings_swap.value.clamp(0.0, 1.0);
+            let dir = a.settings_slide_dir;
+            if let Some(prev) = a.settings_prev
+                && swap < 0.999
+            {
+                let out_a = smoothstep(0.40, 0.0, swap) * alpha;
+                let dx = -dir * 8.0 * swap;
+                self.paint_settings_body(s, a, update, prev, ox + dx, oy, out_a, false);
+            }
 
-        let in_t = if a.settings_prev.is_some() {
-            smoothstep(0.30, 1.0, swap)
-        } else {
-            1.0
-        };
-        let in_a = in_t * alpha;
-        let dx = if a.settings_prev.is_some() {
-            dir * 8.0 * (1.0 - in_t)
-        } else {
-            0.0
-        };
-        self.paint_settings_body(
-            s,
-            a,
-            update,
-            a.settings_curr,
-            ox + dx,
-            oy,
-            in_a,
-            interactive,
-        );
+            let in_t = if a.settings_prev.is_some() {
+                smoothstep(0.30, 1.0, swap)
+            } else {
+                1.0
+            };
+            let in_a = in_t * alpha;
+            let dx = if a.settings_prev.is_some() {
+                dir * 8.0 * (1.0 - in_t)
+            } else {
+                0.0
+            };
+            self.paint_settings_body(
+                s,
+                a,
+                update,
+                a.settings_curr,
+                ox + dx,
+                oy,
+                in_a,
+                interactive,
+            );
+        }
         NSGraphicsContext::restoreGraphicsState_class();
 
         // Inline error banner above footer
@@ -2999,7 +3041,6 @@ impl Canvas<'_> {
     ) {
         let models = s.db.models();
         let shown = s.rail_visible().count();
-        let light = is_light();
 
         // Top section header: title + 8-slot orb-gradient capacity meter + Add pill
         text_w(
@@ -3107,6 +3148,85 @@ impl Canvas<'_> {
             return;
         }
 
+        self.paint_pages(s, a, ox, oy, alpha, interactive, card, Self::model_rows);
+
+        if s.costs_pages() > 1 && s.error.is_empty() {
+            self.pager(
+                s,
+                ox + anim::SETTINGS_WIDTH * 0.5,
+                oy + 422.0,
+                136.0,
+                alpha,
+                interactive,
+            );
+            let hint = if s.visible().any(|i| models[i].antigravity_model().is_some()) {
+                "Swipe for more · Antigravity modes share a row per model."
+            } else {
+                "Swipe for more · hidden models still count toward totals."
+            };
+            text_w(
+                hint,
+                ox + anim::SETTINGS_WIDTH * 0.5,
+                oy + 448.0,
+                10.5,
+                W_REGULAR,
+                MUTE,
+                alpha,
+                0.5,
+                356.0,
+                false,
+            );
+        } else if s.error.is_empty() {
+            let hint = if s.visible().any(|i| models[i].antigravity_model().is_some()) {
+                "Shown Antigravity modes share one row per model."
+            } else if shown == MAX_RAIL && models.len() > MAX_RAIL {
+                "Hide a model to make room for another on the rail."
+            } else {
+                "Toggle switches to curate your rail · click sliders to edit."
+            };
+            text_w(
+                hint,
+                ox + anim::SETTINGS_WIDTH * 0.5,
+                oy + 424.0,
+                11.0,
+                W_REGULAR,
+                DIM,
+                alpha,
+                0.5,
+                356.0,
+                false,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_pages(
+        &mut self,
+        s: &State,
+        a: &Anim,
+        ox: f64,
+        oy: f64,
+        alpha: f64,
+        interactive: bool,
+        clip: NSRect,
+        draw: fn(&mut Self, &State, &Anim, f64, f64, f64, bool),
+    ) {
+        let (offset, other) = self.swipe.visuals();
+        let Some(other) = other.filter(|p| p.paging() && offset.abs() > 0.01) else {
+            return draw(self, s, a, ox, oy, alpha, interactive);
+        };
+        NSGraphicsContext::saveGraphicsState_class();
+        NSBezierPath::clipRect(clip);
+        let ready = interactive && self.swipe.settling() && offset.abs() < 8.;
+        draw(self, s, a, ox + offset, oy, alpha, ready);
+        let x = ox + offset - offset.signum() * anim::SETTINGS_WIDTH;
+        draw(self, &other.state, &other.anim, x, oy, alpha, false);
+        NSGraphicsContext::restoreGraphicsState_class();
+    }
+
+    fn model_rows(&mut self, s: &State, a: &Anim, ox: f64, oy: f64, alpha: f64, interactive: bool) {
+        let models = s.db.models();
+        let light = is_light();
         let page = a.page_swap.value.clamp(0.0, 1.0);
         let opacity = alpha * smoothstep(0.0, 1.0, page);
         let x = ox + a.page_dir * 8.0 * (1.0 - page);
@@ -3217,191 +3337,19 @@ impl Canvas<'_> {
                 opacity * 0.5,
             );
         }
-
-        if s.costs_pages() > 1 && s.error.is_empty() {
-            self.pager(
-                s,
-                ox + anim::SETTINGS_WIDTH * 0.5,
-                oy + 422.0,
-                136.0,
-                alpha,
-                interactive,
-            );
-            let hint = if s.visible().any(|i| models[i].antigravity_model().is_some()) {
-                "Shown Antigravity modes share one row per model."
-            } else {
-                "Hidden models still count toward totals."
-            };
-            text_w(
-                hint,
-                ox + anim::SETTINGS_WIDTH * 0.5,
-                oy + 448.0,
-                10.5,
-                W_REGULAR,
-                MUTE,
-                alpha,
-                0.5,
-                356.0,
-                false,
-            );
-        } else if s.error.is_empty() {
-            let hint = if s.visible().any(|i| models[i].antigravity_model().is_some()) {
-                "Shown Antigravity modes share one row per model."
-            } else if shown == MAX_RAIL && models.len() > MAX_RAIL {
-                "Hide a model to make room for another on the rail."
-            } else {
-                "Toggle switches to curate your rail · click sliders to edit."
-            };
-            text_w(
-                hint,
-                ox + anim::SETTINGS_WIDTH * 0.5,
-                oy + 424.0,
-                11.0,
-                W_REGULAR,
-                DIM,
-                alpha,
-                0.5,
-                356.0,
-                false,
-            );
-        }
     }
 
-    fn paint_costs(
-        &mut self,
-        s: &State,
-        a: &Anim,
-        ox: f64,
-        oy: f64,
-        alpha: f64,
-        interactive: bool,
-    ) {
+    fn cost_columns(ox: f64) -> ([f64; 3], [f64; 3]) {
+        ([ox + 234., ox + 314., ox + 370.], [50., 74., 52.])
+    }
+
+    fn cost_rows(&mut self, s: &State, a: &Anim, ox: f64, oy: f64, alpha: f64, interactive: bool) {
         let prefs = s.db.settings;
         let models = s.db.models();
-        let light = is_light();
-        let detail_t = a.detail_t.value.clamp(0.0, 1.0);
-        let summary_a = alpha * (1.0 - detail_t);
+        let detail_t = a.detail_t.value.clamp(0., 1.);
+        let summary_a = alpha * (1. - detail_t);
         let detail_a = alpha * detail_t;
-
-        // Top control row: Overview | Rates switcher + Add model button
-        self.segmented(
-            rect(ox + SETTINGS_PAD, oy + 95.0, 172.0, 28.0),
-            &["Overview", "Rates"],
-            detail_t,
-            11.5,
-            alpha,
-            interactive,
-            |i| Action::SetDetail(i == 1),
-        );
-
-        let add_r = rect(
-            ox + ADD_BTN_COSTS.origin.x,
-            oy + ADD_BTN_COSTS.origin.y,
-            ADD_BTN_COSTS.size.width,
-            ADD_BTN_COSTS.size.height,
-        );
-        pill_btn_a(add_r, 8.5, a.add_hover.value, alpha);
-        let add_cy = add_r.origin.y + add_r.size.height * 0.5;
-        let add_w = measure_w("Add model", 11.5, W_MEDIUM);
-        let add_start = add_r.origin.x + (add_r.size.width - (8.0 + 5.0 + add_w)) * 0.5;
-        plus_glyph(add_start + 4.0, add_cy, ACCENT, alpha);
-        text_w(
-            "Add model",
-            add_start + 13.0,
-            add_cy,
-            11.5,
-            W_MEDIUM,
-            TEXT,
-            alpha,
-            0.0,
-            68.0,
-            false,
-        );
-        if interactive {
-            self.hit(add_r, Action::Edit(None));
-        }
-
-        // Main table card
-        let table_r = rect(ox + SETTINGS_PAD, oy + 131.0, SETTINGS_CONTENT_W, 232.0);
-        card_a(table_r, 13.0, alpha);
-
-        // Table header strip
-        let head_y = oy + 144.0;
-        let columns = [ox + 234.0, ox + 314.0, ox + 370.0];
-        let col_widths = [50.0, 74.0, 52.0];
-        text_w(
-            "MODEL",
-            ox + 28.0,
-            head_y,
-            10.0,
-            W_SEMIBOLD,
-            MUTE,
-            alpha,
-            0.0,
-            100.0,
-            false,
-        );
-        if summary_a > 0.004 {
-            for ((label, x), w) in ["USED", "SPENT", "LEFT"]
-                .iter()
-                .zip(columns)
-                .zip(col_widths)
-            {
-                text_w(
-                    label, x, head_y, 10.0, W_SEMIBOLD, MUTE, summary_a, 1.0, w, false,
-                );
-            }
-        }
-        if detail_a > 0.004 {
-            for ((label, x), w) in [
-                if models
-                    .iter()
-                    .any(|m| m.summary(s.day, prefs.period).managed)
-                {
-                    "NEW"
-                } else {
-                    "TOKENS"
-                },
-                "IN / 1M",
-                "OUT / 1M",
-            ]
-            .iter()
-            .zip(columns)
-            .zip(col_widths)
-            {
-                text_w(
-                    label, x, head_y, 10.0, W_SEMIBOLD, MUTE, detail_a, 1.0, w, false,
-                );
-            }
-        }
-        inset_line_a(
-            ox + SETTINGS_PAD + 1.0,
-            oy + 157.0,
-            SETTINGS_CONTENT_W - 2.0,
-            alpha,
-        );
-
-        let mut total = Summary::default();
-        let mut token_only = false;
-        let mut money_only = false;
-        let mut trend_today = 0.0;
-        let mut trend_week_avg = 0.0;
-        for m in models {
-            let sum = m.summary(s.day, prefs.period);
-            total.add(sum);
-            token_only |= sum.budget == 0.0;
-            money_only |= sum.budget > 0.0;
-            if let Some(rel) = m.trend_vs_week(s.day) {
-                let w = if m.daily > 0.0 || sum.spent > 0.0 {
-                    sum.spent.max(0.01)
-                } else {
-                    (sum.headline() as f64).max(1.0)
-                };
-                trend_today += rel * w;
-                trend_week_avg += w;
-            }
-        }
-
+        let (columns, col_widths) = Self::cost_columns(ox);
         let page_t = a.page_swap.value.clamp(0.0, 1.0);
         let row_alpha = alpha * smoothstep(0.0, 1.0, page_t);
         let row_dx = a.page_dir * 8.0 * (1.0 - page_t);
@@ -3541,6 +3489,149 @@ impl Canvas<'_> {
                 );
             }
         }
+    }
+
+    fn paint_costs(
+        &mut self,
+        s: &State,
+        a: &Anim,
+        ox: f64,
+        oy: f64,
+        alpha: f64,
+        interactive: bool,
+    ) {
+        let prefs = s.db.settings;
+        let models = s.db.models();
+        let light = is_light();
+        let detail_t = a.detail_t.value.clamp(0.0, 1.0);
+        let summary_a = alpha * (1.0 - detail_t);
+        let detail_a = alpha * detail_t;
+
+        // Top control row: Overview | Rates switcher + Add model button
+        self.segmented(
+            rect(ox + SETTINGS_PAD, oy + 95.0, 172.0, 28.0),
+            &["Overview", "Rates"],
+            detail_t,
+            11.5,
+            alpha,
+            interactive,
+            |i| Action::SetDetail(i == 1),
+        );
+
+        let add_r = rect(
+            ox + ADD_BTN_COSTS.origin.x,
+            oy + ADD_BTN_COSTS.origin.y,
+            ADD_BTN_COSTS.size.width,
+            ADD_BTN_COSTS.size.height,
+        );
+        pill_btn_a(add_r, 8.5, a.add_hover.value, alpha);
+        let add_cy = add_r.origin.y + add_r.size.height * 0.5;
+        let add_w = measure_w("Add model", 11.5, W_MEDIUM);
+        let add_start = add_r.origin.x + (add_r.size.width - (8.0 + 5.0 + add_w)) * 0.5;
+        plus_glyph(add_start + 4.0, add_cy, ACCENT, alpha);
+        text_w(
+            "Add model",
+            add_start + 13.0,
+            add_cy,
+            11.5,
+            W_MEDIUM,
+            TEXT,
+            alpha,
+            0.0,
+            68.0,
+            false,
+        );
+        if interactive {
+            self.hit(add_r, Action::Edit(None));
+        }
+
+        // Main table card
+        let table_r = rect(ox + SETTINGS_PAD, oy + 131.0, SETTINGS_CONTENT_W, 232.0);
+        card_a(table_r, 13.0, alpha);
+
+        // Table header strip
+        let head_y = oy + 144.0;
+        let (columns, col_widths) = Self::cost_columns(ox);
+        text_w(
+            "MODEL",
+            ox + 28.0,
+            head_y,
+            10.0,
+            W_SEMIBOLD,
+            MUTE,
+            alpha,
+            0.0,
+            100.0,
+            false,
+        );
+        if summary_a > 0.004 {
+            for ((label, x), w) in ["USED", "SPENT", "LEFT"]
+                .iter()
+                .zip(columns)
+                .zip(col_widths)
+            {
+                text_w(
+                    label, x, head_y, 10.0, W_SEMIBOLD, MUTE, summary_a, 1.0, w, false,
+                );
+            }
+        }
+        if detail_a > 0.004 {
+            for ((label, x), w) in [
+                if models
+                    .iter()
+                    .any(|m| m.summary(s.day, prefs.period).managed)
+                {
+                    "NEW"
+                } else {
+                    "TOKENS"
+                },
+                "IN / 1M",
+                "OUT / 1M",
+            ]
+            .iter()
+            .zip(columns)
+            .zip(col_widths)
+            {
+                text_w(
+                    label, x, head_y, 10.0, W_SEMIBOLD, MUTE, detail_a, 1.0, w, false,
+                );
+            }
+        }
+        inset_line_a(
+            ox + SETTINGS_PAD + 1.0,
+            oy + 157.0,
+            SETTINGS_CONTENT_W - 2.0,
+            alpha,
+        );
+
+        let mut total = Summary::default();
+        let mut token_only = false;
+        let mut money_only = false;
+        let mut trend_today = 0.0;
+        let mut trend_week_avg = 0.0;
+        for m in models {
+            let sum = m.summary(s.day, prefs.period);
+            total.add(sum);
+            token_only |= sum.budget == 0.0;
+            money_only |= sum.budget > 0.0;
+            if let Some(rel) = m.trend_vs_week(s.day) {
+                let w = if m.daily > 0.0 || sum.spent > 0.0 {
+                    sum.spent.max(0.01)
+                } else {
+                    (sum.headline() as f64).max(1.0)
+                };
+                trend_today += rel * w;
+                trend_week_avg += w;
+            }
+        }
+
+        let rows = rect(
+            ox + SETTINGS_PAD,
+            oy + 158.,
+            SETTINGS_CONTENT_W,
+            COST_ROW_HEIGHT * COSTS_PER_PAGE as f64,
+        );
+        self.paint_pages(s, a, ox, oy, alpha, interactive, rows, Self::cost_rows);
 
         if models.is_empty() {
             text_w(

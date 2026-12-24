@@ -115,6 +115,8 @@ The source build uses the labels below. In v0.8.0, **Rail** is called **Sidebar*
 | **Desktop** | Choose order, edge and display. Set shared quota grouping, alerts, adaptive orb, shortcut and focus mode. |
 | **Insights** | Switch between tokens and spend. Select a bar for the exact date and totals. |
 
+In the Mac preview, swipe left or right with two fingers over the tab bar to switch sections. In **Models** and **Costs**, swipe over the list to turn pages. Both tabs remember the same page, and switching keeps unsaved edits intact. You can still click the tabs and page arrows.
+
 In the preview, clicking a model also refreshes it. The circular arrow refreshes the rail without changing the pin. Choose **Save changes** to keep edits or **Cancel** to discard them.
 
 **Live** reads supported local agent logs. You can also send completed responses through `record`, `tap` or `serve`. For totals from another dashboard, choose **Rail → Manual**, then **Costs → Add model**. Enter the values and choose **Done → Save changes**.

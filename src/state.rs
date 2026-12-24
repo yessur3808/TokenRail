@@ -15,7 +15,7 @@ pub enum Screen {
     Edit(Option<usize>),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct State {
     pub db: Store,
     pub screen: Screen,

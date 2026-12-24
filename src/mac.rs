@@ -4,6 +4,7 @@ mod draw;
 mod feedback;
 mod glass;
 mod orb;
+mod swipe;
 use crate::{
     anim::{self, Anim, HoverTarget},
     capture,
@@ -397,6 +398,7 @@ enum Action {
 #[derive(Default)]
 struct Data {
     desktop: desktop::Desktop,
+    swipe: RefCell<swipe::Swipe>,
     drag: Cell<Option<Slider>>,
     state: RefCell<State>,
     anim: RefCell<Anim>,
@@ -462,6 +464,7 @@ define_class!(
                 .map(|g| g.clone())
                 .unwrap_or_default();
             draw::Canvas {
+                swipe: &data.swipe.borrow(),
                 icons: &mut data.icons.borrow_mut(),
                 hits: &mut data.hits.borrow_mut(),
                 canvas_w: size.width,
@@ -471,6 +474,14 @@ define_class!(
                 },
             }
             .paint(&data.state.borrow(), &data.anim.borrow(), &update);
+        }
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self,event:&NSEvent) {
+            self.settings_gesture(event,false);
+        }
+        #[unsafe(method(swipeWithEvent:))]
+        fn swipe(&self,event:&NSEvent) {
+            self.settings_gesture(event,true);
         }
         #[unsafe(method(mouseEntered:))]
         fn enter(&self, event: &NSEvent) {
@@ -528,7 +539,8 @@ define_class!(
 
             let still_active = self.ivars().anim.borrow_mut().step(dt);
             let entering = self.advance_space_entry(now);
-            if !still_active && !entering {
+            let sliding = self.ivars().swipe.borrow_mut().step(dt);
+            if !still_active && !entering && !sliding {
                 self.stop_timer();
                 self.sync_window_frame(true);
             } else {
@@ -539,6 +551,8 @@ define_class!(
         }
         #[unsafe(method(mouseDown:))]
         fn down(&self, event: &NSEvent) {
+            self.ivars().swipe.replace(swipe::Swipe::default());
+            self.setNeedsDisplay(true);
             let p = self.convertPoint_fromView(event.locationInWindow(), None);
             let hit = self
                 .ivars()
@@ -908,7 +922,10 @@ impl Rail {
     }
 
     fn start_or_stop_timer(&self) {
-        if self.ivars().anim.borrow().is_idle() && !self.ivars().desktop.entering() {
+        if self.ivars().anim.borrow().is_idle()
+            && !self.ivars().desktop.entering()
+            && !self.ivars().swipe.borrow().settling()
+        {
             self.stop_timer();
             return;
         }
@@ -1363,22 +1380,22 @@ impl Rail {
         if !matches!(a, Action::Remove) {
             s.confirm = false
         }
-        if matches!(
-            a,
-            Action::Sidebar | Action::Models | Action::Style | Action::Costs
-        ) {
-            s.panel = SettingsPanel::Rail;
-        }
         match a {
             Action::Refresh => s.screen = Screen::Rail,
             Action::Pin(i) => s.pin = if s.pin == Some(i) { None } else { Some(i) },
-            Action::Page(dir) => s.change_page(dir),
-            Action::Sidebar => s.screen = Screen::Sidebar,
-            Action::Style => s.screen = Screen::Style,
+            Action::Page(_)
+            | Action::Sidebar
+            | Action::Style
+            | Action::Models
+            | Action::Costs
+            | Action::Panel(_) => {
+                s.navigate(a);
+                if s.panel == SettingsPanel::Insights {
+                    s.insights = crate::insights::snapshot(&s, storage::now());
+                }
+            }
             Action::Slide(_) => return,
             Action::ResetStyle => s.db.settings.appearance = Default::default(),
-            Action::Models => s.screen = Screen::Models,
-            Action::Costs => s.screen = Screen::Costs,
             Action::SetDetail(detail) => s.detail = detail,
             Action::Edit(i) => {
                 if matches!(before, Screen::Models | Screen::Costs) {
@@ -1397,19 +1414,6 @@ impl Rail {
                 if s.db.settings.auto_capture && s.db.settings.source != Source::Live {
                     s.db.settings.source = Source::Live;
                     s.costs_page = 0;
-                }
-            }
-            Action::Panel(panel) => {
-                s.screen = Screen::Sidebar;
-                s.panel = if s.panel == panel {
-                    SettingsPanel::Rail
-                } else {
-                    panel
-                };
-                if s.panel == SettingsPanel::Insights {
-                    s.insights =
-                        crate::insights::snapshot(&s, unsafe { libc::time(std::ptr::null_mut()) }
-                            as i64);
                 }
             }
             Action::Alerts => s.db.settings.notifications ^= true,
