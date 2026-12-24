@@ -1,6 +1,7 @@
 name: macOS
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches: [main]
     paths: ['src/**', 'tests/**', 'tools/sync/**', 'Cargo.*', 'icons/**', 'build.sh', 'Info.plist', '.github/workflows/macos.yml']
