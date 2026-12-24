@@ -6,7 +6,8 @@
   <p>
     <a href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip"><strong>Download for Mac ↓</strong></a>
     &nbsp; · &nbsp; <a href="https://yessur3808.github.io/TokenRail/ubuntu/"><strong>Download for Ubuntu ↓</strong></a>
-    &nbsp; · &nbsp; <a href="https://yessur3808.github.io/TokenRail/">Try the interactive preview</a>
+    &nbsp; · &nbsp; <a href="windows/README.md">Windows preview</a>
+    &nbsp; · &nbsp; <a href="https://yessur3808.github.io/TokenRail/">Interactive demo</a>
     &nbsp; · &nbsp; <a href="#install">Install</a>
     &nbsp; · &nbsp; <a href="#connect-a-model">Connect a model</a>
   </p>
@@ -15,7 +16,9 @@
   <sub>macOS 13+ &nbsp; · &nbsp; Ubuntu 24.04 LTS &nbsp; · &nbsp; ARM64 and x86-64</sub>
 </div>
 
-**Which version am I seeing?** The [Mac demo](https://yessur3808.github.io/TokenRail/demo/) and [interactive rail](https://yessur3808.github.io/TokenRail/) use sample data and preview the [current source build](#build-from-source). The [stable v0.8.0 downloads](https://github.com/yessur3808/TokenRail/releases/tag/v0.8.0) use the earlier interface. Build from source for the animated orb, glass background, gradient rings and redesigned Mac settings.
+**Which version am I seeing?** The [Mac demo](https://yessur3808.github.io/TokenRail/demo/) and [interactive rail](https://yessur3808.github.io/TokenRail/) use sample data and preview the [current source build](#build-from-source). The [stable v0.8.0 downloads](https://github.com/yessur3808/TokenRail/releases/tag/v0.8.0) use the earlier interface. Homebrew installs the same stable Mac release. Build from source for the adaptive orb, compact layout, forecasts, alerts and desktop controls.
+
+[Provider compatibility](https://yessur3808.github.io/TokenRail/providers/) · [Compare trackers](https://yessur3808.github.io/TokenRail/compare/) · [Release notes](https://yessur3808.github.io/TokenRail/releases/) · [Roadmap](https://yessur3808.github.io/TokenRail/roadmap/)
 
 ## What the rail shows
 
@@ -29,6 +32,19 @@ Shared limits and reset times in the Mac preview require the [optional sync help
 
 ## Install
 
+### Homebrew on macOS
+
+```sh
+brew install --cask yessur3808/tokenrail/tokenrail
+open -a TokenRail
+```
+
+If Homebrew asks for trust, [review the cask](https://github.com/yessur3808/homebrew-tokenrail/blob/main/Casks/tokenrail.rb). If you trust it, run `brew trust --cask yessur3808/tokenrail/tokenrail`, then repeat the installation. Use `brew upgrade --cask tokenrail` for future packaged releases. See [first launch](#manual-mac-download) for macOS verification.
+
+### Windows 11 preview
+
+The [Windows tray app](windows/README.md) tracks local Claude Code and Codex activity with daily caps, optional cost estimates, per-app alerts, display selection and an edge rail. Download an x64 or ARM64 artifact from a successful [Windows workflow](https://github.com/yessur3808/TokenRail/actions/workflows/windows.yml), extract it and run **Install.cmd**, or build locally. This preview has its own settings and local counters. Account sync and the Mac and Ubuntu forecasting engine are separate.
+
 ### Ubuntu 24.04 LTS
 
 Run `dpkg --print-architecture` and download the matching [AMD64 package](https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-ubuntu-amd64.deb) or [ARM64 package](https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-ubuntu-arm64.deb). Save its matching `.deb.sha256` from the [same release](https://github.com/yessur3808/TokenRail/releases/latest) in the same directory. Open a terminal there.
@@ -40,6 +56,8 @@ tokenrail
 ```
 
 Launch **TokenRail** from Applications or Terminal. On X11, hover over the handle on the right edge. On Wayland, drag the panel by its heading. Use the gear to choose Minimal view, show or hide models, set budgets and rates, and change currency. With Live feed enabled, Auto-capture checks local logs every 15 seconds while settings are closed.
+
+The [Ubuntu source build](linux/README.md) adds history, predictions, notifications and icons-only mode. X11 supports edge docking, display selection, fullscreen hiding and **Ctrl+Alt+Shift+T**. On Wayland, drag the header to move the expanded panel. The compositor controls placement.
 
 The Ubuntu source build also has a refresh button and a **Style** panel. Choose a fixed tint or follow the desktop, adjust transparency, or switch to a solid surface. KDE on X11 can request compositor blur through `xprop`. Other desktops use a stronger tint when blur is unavailable, or a solid fill without compositing.
 
@@ -91,9 +109,11 @@ The source build uses the labels below. In v0.8.0, **Rail** is called **Sidebar*
 | Tab | What you can do |
 | --- | --- |
 | **Rail** | Choose **% or tokens**, cost or tokens. Switch between today's counts and the last 7 or 30 days. Enable **Hover details** for the breakdown. |
-| **Models** | Choose up to eight visible models. Hidden models still count toward totals. |
+| **Models** | Choose up to eight visible rail entries. Hidden models still count toward totals. |
 | **Costs** | Set a daily budget, token cap or prices per million tokens. Switch between **Overview** and **Rates**. |
 | **Style** | Choose **Glass** or **Solid** and **System**, **Light** or **Dark**. Glass starts at 55% transparency and 80% blur. macOS Reduce Transparency takes precedence. |
+| **Desktop** | Choose order, edge and display. Set shared quota grouping, alerts, adaptive orb, shortcut and focus mode. |
+| **Insights** | Switch between tokens and spend. Select a bar for the exact date and totals. |
 
 In the preview, clicking a model also refreshes it. The circular arrow refreshes the rail without changing the pin. Choose **Save changes** to keep edits or **Cancel** to discard them.
 
@@ -101,13 +121,28 @@ In the preview, clicking a model also refreshes it. The circular arrow refreshes
 
 **Want a quick manual example?** Switch to **Manual**, name a model `My assistant`, enter `5` as the daily spend limit and `1.25` as extra spend today. Leave token counts at zero. After saving, you’ll see **25%** used and **3.75** left in your chosen currency. Manual entries replace today’s values. Only add extra spend for charges the token rates don’t already cover.
 
-### Minimal view
+### Layout and desktop controls
 
-Minimal view is on by default in the source build. Each model shows its icon and selected value. A dotted ring appears when a limit is known. A badge at the bottom left identifies models used through Cursor or Antigravity. Hover for the full model name and details or click to pin. To show model names and subtitles, turn off **Settings → Rail → Minimal view** and choose **Save changes**. Updates keep your saved layout.
+Choose **Settings → Rail → Layout**. **Detailed** shows names and sources. **Minimal** is the default and pairs icons with values. **Compact** shows just the icons and gradient rings. Hover for numbers or click to pin. A small badge identifies the host app, such as Cursor or Antigravity. A ring needs a known limit.
+
+- Drag the orb or rail to the left, right or top edge. Top docking opens downward. Under **Desktop → Display**, choose **Main**, **Follow** for the screen under the pointer, **Fixed** for a particular monitor or **All**. Click the monitor name to cycle through connected displays.
+- **Default** keeps ledger order. **Recent** uses the latest recorded activity. **Near limit** puts the highest known percentage first. Matching account readings share a ring by default. Disable **Group shared quotas** to show separate models. Antigravity modes still share one counter per base model.
+- **Adaptive orb** shifts color and speed as the fullest visible meter crosses 75%, 90% and 100%. Reduce Motion keeps it still. Unknown limits don't affect the color.
+- Enable **Control+Option+T** to expand or collapse the rail. **Focus mode** hides it when macOS signals fullscreen or presentation mode. Windowed slide shows may not signal either state.
+
+### Forecasts, history and alerts
+
+Hover for the reset countdown and age of a provider reading or the last recorded local activity. An expired reading can appear as cached history. Only a fresh quota, configured budget or token cap drives a percentage. TokenRail estimates time to exhaustion after at least two increases over five minutes of recent activity, when the trend points to running out before the next reset or period change. Estimates disappear after a long idle gap or a falling meter.
+
+**Insights** includes hidden models from the selected ledger. Spending uses recorded costs and your configured rates. The next 30 days use the daily average since the first charge in the history window, including idle days and excluding today. At least three completed days with costs are needed. This estimate can differ from a provider bill.
+
+**Smart notifications** are off by default. After enabling, TokenRail alerts on observed 75%, 90% and 100% crossings and observed account resets. macOS delivers these through its scripting notification service. System notification settings can suppress them. No provider request is sent for a notification.
+
+Run `/Applications/TokenRail.app/Contents/MacOS/tokenrail insights` on Mac or `tokenrail insights` on Ubuntu for a JSON snapshot. Reading it leaves alert state unchanged.
 
 ### Show or hide individual models
 
-**Manual** and **Live feed** each show up to eight models at once. The first eight appear automatically, including when you upgrade. TokenRail keeps tracking the others and includes them in totals.
+**Manual** and **Live feed** each show up to eight rail entries at once. A shared quota can represent multiple models in one slot. TokenRail keeps tracking the others and includes them in totals.
 
 1. Open **Settings → Models**. Each row shows the model and, when available, the agent that reported it.
 2. Use the switch beside a model to show or hide it. Browse additional models with the arrows. If all eight slots are full, hide one before showing another.
@@ -250,7 +285,7 @@ The importer uses the report’s billing dates in Unix seconds and total ACUs ac
 
 On macOS, TokenRail keeps model names, preferences, prices and daily totals in `~/Library/Application Support/TokenRail/usage.json`. It doesn’t persist prompts or completions. Each source supports up to 128 user models. Older daily entries are pruned on the next write to that model, using a 30-day window.
 
-Auto-capture also saves local log paths, offsets and deduplication metadata in `capture.json` in the same folder. The native AppKit panel redraws on changes. It uses local notifications for usage updates, day changes, wake and display changes. There is no continuous rendering loop or background provider polling. To check CPU time and resident memory on your own Mac, run [measure-idle.sh](measure-idle.sh) from a source checkout while the app is open.
+The source build stores recent meter samples and alert thresholds under numeric keys in `insights.json` beside the ledger. Auto-capture also saves local log paths, offsets and deduplication metadata in `capture.json` in the same folder. The native AppKit panel redraws on changes. It uses local notifications for usage updates, day changes, wake and display changes. There is no continuous rendering loop or background provider polling. To check CPU time and resident memory on your own Mac, run [measure-idle.sh](measure-idle.sh) from a source checkout while the app is open.
 
 ## Troubleshooting on Mac
 

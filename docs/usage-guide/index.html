@@ -61,14 +61,20 @@ tokenrail status --verbose</code></pre>
     <h2>Why do usage percentages differ?</h2>
     <p>A daily budget measures a limit you set. In the <a href="https://github.com/yessur3808/TokenRail#build-from-source">Mac source build</a>, the optional <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/sync">local sync helper</a> can instead display a shared account quota and its reset time for imported models without a custom limit. Several models may share that percentage. The rail switches to local counts when the quota resets or the reading is 15 minutes old, whichever comes first. A cached percentage keeps its timestamp and never fills a live ring.</p>
     <p>For these imports, new tokens exclude cache reads. For example, 1,000 uncached input tokens, 250 output tokens and 300 cache reads give 1,250 new tokens and 1,550 processed tokens.</p>
+    <p><a href="../providers/">Check compatibility for other tools →</a></p>
     <p><a href="../demo/">Watch the 20-second Mac walkthrough →</a></p>
   </main>
   <footer class="wrap">
     <a class="brand" href="../"><img width="34" height="34" src="../assets/TokenRail.svg" alt="">TokenRail</a>
     <a href="../usage-guide/">Usage guide</a>
+    <a href="../providers/">Providers</a>
+    <a href="../compare/">Compare</a>
+    <a href="../releases/">Releases</a>
+    <a href="../roadmap/">Roadmap</a>
     <a href="../ubuntu/">Ubuntu</a>
     <a href="../demo/">Demo</a>
-    <a href="https://github.com/yessur3808/TokenRail/releases">Releases</a>
+    <a href="../#faq">FAQ</a>
+    <a href="https://github.com/yessur3808/TokenRail#credits">Credits</a>
   </footer>
 </body>
 </html>

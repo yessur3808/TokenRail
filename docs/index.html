@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TokenRail — AI token and cost tracker for Mac and Ubuntu</title>
-  <meta name="description" content="Track AI tokens and spending on Mac and Ubuntu. Try the interactive preview to check a Claude Code reset, compare Gemini across tools and see cache reads.">
+  <meta name="description" content="Track tokens and spending on Mac and Ubuntu. Simulate a Claude Code limit and reset, compare Gemini across tools or explore offline usage in the live demo.">
   <link rel="canonical" href="https://yessur3808.github.io/TokenRail/">
   <meta name="robots" content="index,follow,max-image-preview:large,max-video-preview:-1">
   <meta name="theme-color" content="#08090e">
   <meta property="og:title" content="TokenRail — AI token and cost tracker for Mac and Ubuntu">
-  <meta property="og:description" content="Track AI tokens and spending on Mac and Ubuntu. Try the interactive preview to check a Claude Code reset, compare Gemini across tools and see cache reads.">
+  <meta property="og:description" content="Track tokens and spending on Mac and Ubuntu. Simulate a Claude Code limit and reset, compare Gemini across tools or explore offline usage in the live demo.">
   <meta property="og:url" content="https://yessur3808.github.io/TokenRail/">
   <meta property="og:site_name" content="TokenRail">
   <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg">
@@ -50,6 +50,7 @@
   <link rel="preload" href="assets/ribbons.svg" as="image">
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
+  <script src="stats.js" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -61,8 +62,10 @@
   <header class="wrap">
     <a class="brand" href="./"><img width="43" height="43" src="assets/TokenRail.svg" alt="">TokenRail</a>
     <nav aria-label="Main">
-      <a href="#walkthrough">Walkthrough</a>
-      <a href="#faq">FAQ</a>
+      <a href="./providers/">Providers</a>
+      <a href="./compare/">Compare</a>
+      <a href="./releases/">Releases</a>
+      <a href="#live">Live demo</a>
       <a class="github" href="https://github.com/yessur3808/TokenRail">GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
     </nav>
   </header>
@@ -77,27 +80,46 @@
             <a class="button primary" aria-label="Download for Ubuntu" href="./ubuntu/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v11l4-4 1.5 1.5L12 18l-6.5-6.5L7 10l4 4zM3 18h2v2h14v-2h2v4H3z"/></svg>Ubuntu</a>
             <a class="button secondary" href="assets/tokenrail.mp4" data-time="0"><svg aria-hidden="true"><use href="#play"/></svg>Watch demo <small>0:20</small></a>
           </div>
-          <div class="compat">Free <a href="#versions">v0.8.0</a> <b>·</b> macOS 13+ <b>·</b> Ubuntu 24.04 LTS</div>
+          <div class="compat">Free <a href="#versions">v0.8.0</a> <b>·</b> macOS 13+ <b>·</b> Ubuntu 24.04 <b>·</b> <a href="https://github.com/yessur3808/TokenRail/tree/main/windows">Windows preview ↗</a></div>
+          <div class="brew" role="group" aria-label="Homebrew for Mac">
+            <code id="command">brew install --cask yessur3808/tokenrail/tokenrail</code>
+            <button id="copy" type="button" aria-label="Copy Homebrew command" aria-live="polite" hidden>Copy</button>
+          </div>
+          <div class="stats">
+            <a href="https://github.com/yessur3808/TokenRail/stargazers"><span aria-hidden="true">☆</span> <span id="stars">GitHub stars</span></a>
+            <a href="https://github.com/yessur3808/TokenRail/releases" title="Mac ZIP and Ubuntu package downloads across public GitHub releases"><span aria-hidden="true">↓</span> <span id="downloads">Release downloads</span></a>
+          </div>
         </div>
-        <div class="preview" role="group" aria-label="Interactive Minimal view preview with sample data">
-          <div class="rail">
-            <div class="rail-top">
-              <button type="button" id="refresh" aria-label="Refresh sample data" title="Refresh sample data"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14a8.2 8.2 0 1 1-2.1-7.7L20 9m0-5v5h-5"/></svg></button>
-              <button type="button" id="settings" aria-label="Choose visible models" aria-expanded="false" aria-controls="models"><svg aria-hidden="true"><use href="#gear"/></svg></button>
+        <div class="lab" id="live" role="group" aria-label="Live demo of the Mac source build with sample data">
+          <div class="preview">
+            <div class="rail">
+              <div class="rail-top">
+                <button type="button" id="refresh" aria-label="Refresh sample data" title="Refresh sample data"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14a8.2 8.2 0 1 1-2.1-7.7L20 9m0-5v5h-5"/></svg></button>
+                <button type="button" id="settings" aria-label="Choose visible models" aria-expanded="false" aria-controls="models"><svg aria-hidden="true"><use href="#gear"/></svg></button>
+              </div>
+              <div id="rows"></div>
             </div>
-            <div id="rows"></div>
+            <div class="card" id="info" aria-live="polite" aria-atomic="true"></div>
+            <div class="card" id="models" hidden>
+              <strong>Show on rail</strong>
+              <div id="toggles"></div>
+              <label>Compact view<input type="checkbox" id="compact"></label>
+              <label>Show token counts<input type="checkbox" id="counts"></label>
+            </div>
+            <div class="hint">
+              <button id="replay" type="button" aria-label="Replay the orb opening"><span class="orb" aria-hidden="true"></span>Replay</button>
+              <button type="button" id="tint" aria-label="Light preview" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg><span>Light</span></button>
+              <span>Mac source · Sample data</span>
+            </div>
+            <span class="handle" aria-hidden="true"><span class="orb"></span></span>
           </div>
-          <div class="card" id="info" aria-live="polite" aria-atomic="true"></div>
-          <div class="card" id="models" hidden>
-            <strong>Show on rail</strong>
-            <div id="toggles"></div>
+          <div class="scenarios" role="group" aria-label="Simulate a Claude Code session">
+            <button data-mode="normal" aria-pressed="true">Normal</button>
+            <button data-mode="exhaust" aria-pressed="false">Exhaust</button>
+            <button data-mode="reset" aria-pressed="false">Reset</button>
+            <button data-mode="offline" aria-pressed="false">Offline</button>
           </div>
-          <div class="hint">
-            <button id="replay" type="button" aria-label="Replay the orb opening"><span class="orb" aria-hidden="true"></span>Replay</button>
-            <button type="button" id="tint" aria-label="Light preview" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg><span>Light</span></button>
-            <span>Sample data</span>
-          </div>
-          <span class="handle" aria-hidden="true"><span class="orb"></span></span>
+          <div class="outcome"><span id="outcome" role="status" aria-atomic="true">Pick a model or simulate a Claude session limit.</span> <span id="timer"></span></div>
           <noscript><img src="assets/tokenrail.jpg" alt="Sample TokenRail usage rings in Minimal view"></noscript>
         </div>
       </div>
@@ -127,12 +149,21 @@
         <span><svg aria-hidden="true"><use href="#play"/></svg></span>
       </a>
     </section>
+    <section class="wrap split explore" aria-labelledby="explore">
+      <h2 id="explore">Find your setup.</h2>
+      <div class="explore-links">
+        <a href="./providers/">Provider compatibility <span>Logs, quotas and API responses</span></a>
+        <a href="./compare/">Compare trackers <span>CodexBar and ccusage</span></a>
+        <a href="./releases/">Release notes <span>Stable vs. source</span></a>
+        <a href="./roadmap/">Roadmap <span>What’s in progress</span></a>
+      </div>
+    </section>
     <section class="wrap split" id="faq">
       <h2>Questions?</h2>
       <div>
         <details id="versions">
           <summary>Which version am I downloading?</summary>
-          <p><a href="https://github.com/yessur3808/TokenRail/releases/tag/v0.8.0">Version 0.8.0</a> is the stable release for Mac and Ubuntu. The <a href="https://github.com/yessur3808/TokenRail#build-from-source">source build</a> adds the animated orb, glass backgrounds, gradient rings and updated Mac settings.</p>
+          <p><a href="https://github.com/yessur3808/TokenRail/releases/tag/v0.8.0">Version 0.8.0</a> is the stable release for Mac and Ubuntu. The <a href="https://github.com/yessur3808/TokenRail#build-from-source">source build</a> adds the animated orb, glass backgrounds, gradient rings and updated Mac settings. <a href="./releases/">See the release notes →</a></p>
         </details>
         <details>
           <summary>How do I install TokenRail on Ubuntu?</summary>
@@ -140,15 +171,21 @@
         </details>
         <details>
           <summary>How do I install TokenRail on a Mac?</summary>
-          <p>Unzip TokenRail, move it into Applications and open it. Hover over the handle halfway down the right edge of your main display. Click a model to keep its details open. The app is ad hoc signed and isn’t notarized by Apple. See the <a href="https://github.com/yessur3808/TokenRail#install">installation guide</a> for verification instructions.</p>
+          <p>With Homebrew, run this command in Terminal. <code class="install-command">brew install --cask yessur3808/tokenrail/tokenrail</code></p>
+          <p>If Homebrew asks you to trust the cask, <a href="https://github.com/yessur3808/homebrew-tokenrail/blob/main/Casks/tokenrail.rb">review the cask</a>. If you trust it, run the following command, then repeat the install command. <code class="install-command">brew trust --cask yessur3808/tokenrail/tokenrail</code></p>
+          <p>For a manual install, unzip TokenRail, move it into Applications and open it. Hover over the handle halfway down the right edge of your main display. Click a model to keep its details open. The app is ad hoc signed and isn’t notarized by Apple. See the <a href="https://github.com/yessur3808/TokenRail#install">installation guide</a> for verification instructions.</p>
+        </details>
+        <details>
+          <summary>Can I use TokenRail on Windows?</summary>
+          <p>The <a href="https://github.com/yessur3808/TokenRail/tree/main/windows">Windows 11 preview</a> reads local Claude Code and Codex logs. It has separate daily caps for each tool. See the preview guide for build instructions and limitations. There’s no Windows installer in v0.8.0.</p>
         </details>
         <details>
           <summary>Which tools can I track?</summary>
-          <p>TokenRail reads local logs from Claude Code, Codex CLI, Gemini CLI and <a href="https://github.com/yessur3808/TokenRail#connect-a-model">other agents</a>. For Cursor and Antigravity, use the Mac source build with the optional <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/sync">local sync helper</a>. For Ollama, send the response through <code>tokenrail tap</code> to record usage.</p>
+          <p>TokenRail reads local logs from Claude Code, Codex CLI, Gemini CLI and <a href="https://github.com/yessur3808/TokenRail#connect-a-model">other agents</a>. For Cursor and Antigravity, use the Mac source build with the optional <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/sync">local sync helper</a>. For Ollama, send the response through <code>tokenrail tap</code> to record usage. <a href="./providers/">Check provider compatibility →</a></p>
         </details>
         <details>
           <summary>What do the rings measure?</summary>
-          <p>Each ring shows the share of a known limit you’ve used. Budget and Cap are limits you set. Weekly and Session are shared provider limits available through the optional sync helper in the Mac source build. If a fresh limit is missing, the preview shows new tokens without a ring. Hover to see the total including cache reads. <a href="./usage-guide/">How to read the numbers →</a></p>
+          <p>Each ring shows the share of a known limit you’ve used. Budget and Cap are limits you set. Weekly and Session are shared provider limits available through the optional sync helper in the Mac source build. When a shared reading expires, the preview shows new tokens without a ring. The demo speeds up time and simulates fresh readings. The time to 100% is an estimate based on recent usage. TokenRail itself can’t reset an account limit. Hover to see the total including cache reads. <a href="./usage-guide/">How to read the numbers →</a></p>
         </details>
         <details>
           <summary>What happens when I’m offline?</summary>
@@ -156,17 +193,21 @@
         </details>
         <details>
           <summary>Where does my data go?</summary>
-          <p>TokenRail saves counts, model names and preferences on your computer. It reads supported local logs for usage and doesn’t save your prompts or replies. You can turn off Auto-capture in settings.</p>
+          <p>TokenRail saves counts, model names and preferences on your computer. It reads supported local logs for usage and doesn’t save your prompts or replies. You can turn off Auto-capture in settings. This page uses sample data and requests only public repository statistics from GitHub.</p>
         </details>
       </div>
     </section>
   </main>
   <footer class="wrap">
-    <a class="brand" href="./"><img width="34" height="34" src="assets/TokenRail.svg" alt="">TokenRail</a>
+    <a class="brand" href="./"><img width="34" height="34" src="./assets/TokenRail.svg" alt="">TokenRail</a>
     <a href="./usage-guide/">Usage guide</a>
+    <a href="./providers/">Providers</a>
+    <a href="./compare/">Compare</a>
+    <a href="./releases/">Releases</a>
+    <a href="./roadmap/">Roadmap</a>
     <a href="./ubuntu/">Ubuntu</a>
     <a href="./demo/">Demo</a>
-    <a href="https://github.com/yessur3808/TokenRail/releases">Releases</a>
+    <a href="./#faq">FAQ</a>
     <a href="https://github.com/yessur3808/TokenRail#credits">Credits</a>
   </footer>
   <dialog id="demo" aria-label="TokenRail walkthrough">

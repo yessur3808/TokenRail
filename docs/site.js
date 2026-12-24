@@ -1,8 +1,8 @@
 // Fictional snapshots from the film. The preview never contacts an account.
 const samples = [
-  { name: 'GPT-6.3 Astra', tool: 'Codex', icon: 'openai', label: 'Weekly', used: [38, 41], tokens: [69012, 72982], note: 'Shared · Resets Jan 16 at 14:30' },
-  { name: 'Opus 5.5', tool: 'Claude Code', icon: 'claude', label: 'Session', used: [72, 74], tokens: [99684, 102196], note: 'Shared · Resets Jan 16 at 15:00' },
-  { name: 'Gemini 4 Neon', tool: 'Cursor', icon: 'gemini', badge: 'cursor', label: 'Account', used: [54, 56], tokens: [53676, 55210], note: 'Shared · Resets Jan 16 at 15:30' },
+  { name: 'GPT-6.3 Astra', tool: 'Codex', icon: 'openai', label: 'Weekly', used: [38, 41], tokens: [69012, 72982], note: 'Shared · Resets in 2d 4h' },
+  { name: 'Opus 5.5', tool: 'Claude Code', icon: 'claude', label: 'Session', used: [72, 74], tokens: [99684, 102196], note: 'Updated just now · Resets in 18m' },
+  { name: 'Gemini 4 Neon', tool: 'Cursor', icon: 'gemini', badge: 'cursor', label: 'Account', used: [54, 56], tokens: [53676, 55210], note: 'Shared · Resets in 3h 30m' },
   { name: 'Gemini 4 Neon', tool: 'Antigravity', icon: 'gemini', badge: 'antigravity-color', label: 'Tokens', tokens: [46008, 48008], total: [72648, 74648] },
   { name: 'Grok 4.7', tool: 'Grok', icon: 'grok', label: 'Cap', used: [30.3, 32.8], tokens: [24216, 26216], note: 'Daily cap · 80,000 tokens' }
 ];
@@ -15,22 +15,57 @@ const preview = document.querySelector('.preview');
 const tint = document.querySelector('#tint');
 const refresh = document.querySelector('#refresh');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+const counts = document.querySelector('#counts');
+const compact = document.querySelector('#compact');
+const scenarios = document.querySelectorAll('[data-mode]');
+const outcome = document.querySelector('#outcome');
+const timer = document.querySelector('#timer');
 let snapshot = 0;
+let mode = 'normal';
+let countdown;
+
+function reading(item) {
+  const session = item.label === 'Session';
+  const offline = mode === 'offline' && item.used && item.label !== 'Cap';
+  let used = item.used?.[snapshot];
+  let tokens = item.tokens[snapshot];
+  let note = item.note;
+  if (offline) {
+    note = 'Cached ' + used + '% · 16 min ago · Local counts only';
+    used = undefined;
+  } else if (session && (mode === 'exhaust' || mode === 'reset')) {
+    used = mode === 'exhaust' ? 100 : 0;
+    tokens = snapshot ? 134512 : 132000;
+    note = used ? 'Session exhausted · Waiting for reset' : 'New session · Daily tokens retained';
+  }
+  return {used, tokens, note};
+}
 
 function select(index) {
   const item = samples[index];
   const row = rows.children[index];
   for (const button of rows.children) button.setAttribute('aria-pressed', button === row);
+  const {used, tokens, note} = reading(item);
+  const forecast = item.label === 'Session' && mode === 'normal';
   const cap = item.label === 'Cap';
-  const secondLabel = item.total ? 'Including cache reads' : cap ? 'Token cap used' : item.label + ' quota used';
-  const note = item.note || ('No live quota · High ' + (snapshot ? '32.7k' : '30.7k') + ' · Medium 15.3k');
+  let secondLabel = cap ? 'Token cap used' : item.label + ' quota used';
+  let secondValue = used + '%';
+  if (item.total) {
+    secondLabel = 'Including cache reads';
+    secondValue = item.total[snapshot].toLocaleString('en-US');
+  } else if (used == null) {
+    secondLabel = 'Shared quota';
+    secondValue = 'Offline';
+  }
+  const breakdown = 'No live quota · High ' + (snapshot ? '32.7k' : '30.7k') + ' · Medium 15.3k';
   info.innerHTML = `
     <strong>${item.name} · ${item.tool}</strong>
     <dl>
-      <div><dt>${cap ? 'Tokens today' : 'New tokens today'}</dt><dd>${item.tokens[snapshot].toLocaleString('en-US')}</dd></div>
-      <div><dt>${secondLabel}</dt><dd>${item.total ? item.total[snapshot].toLocaleString('en-US') : item.used[snapshot] + '%'}</dd></div>
+      <div><dt>${cap ? 'Tokens today' : 'New tokens today'}</dt><dd>${tokens.toLocaleString('en-US')}</dd></div>
+      <div><dt>${secondLabel}</dt><dd>${secondValue}</dd></div>
     </dl>
-    <div class="note">${note}</div>`;
+    ${forecast ? '<div class="forecast"><svg viewBox="0 0 74 20" aria-hidden="true"><path d="M1 18L12 16 19 16 24 12 36 10 40 11 52 7"/><path stroke-dasharray="3 3" d="M52 7L73 1"/></svg>At this pace · 100% in ~5m</div>' : ''}
+    <div class="note">${note || breakdown}</div>`;
   const offset = row.offsetTop + row.offsetHeight / 2 - rows.parentElement.offsetHeight / 2;
   info.style.setProperty('--offset', offset + 'px');
 }
@@ -70,11 +105,14 @@ function dots(percent) {
 function renderReadings() {
   samples.forEach((item, i) => {
     const row = rows.children[i];
-    const used = item.used?.[snapshot];
-    const value = used == null ? Math.round(item.tokens[snapshot] / 1000) + 'k' : used + '%';
-    row.querySelector('.reading').innerHTML = value + '<small>' + item.label + '</small>';
+    const {used, tokens} = reading(item);
+    const showTokens = counts.checked || used == null;
+    const value = showTokens ? Math.round(tokens / 1000) + 'k' : used + '%';
+    const label = showTokens ? 'Tokens' : item.label;
+    row.classList.toggle('exhausted', used >= 100);
+    row.querySelector('.reading').innerHTML = value + '<small>' + label + '</small>';
     row.querySelector('svg').innerHTML = dots(used);
-    row.setAttribute('aria-label', [item.name, item.tool, value, item.label].join(', '));
+    row.setAttribute('aria-label', [item.name, item.tool, value, label, used >= 100 ? 'exhausted' : ''].filter(Boolean).join(', '));
   });
 }
 
@@ -104,6 +142,44 @@ samples.forEach((item, index) => {
 });
 renderReadings();
 select(1);
+
+function simulate(next, automatic = false) {
+  clearInterval(countdown);
+  timer.textContent = '';
+  mode = next;
+  for (const button of scenarios) button.setAttribute('aria-pressed', button.dataset.mode === mode);
+  outcome.textContent = {
+    normal: 'Pick a model or simulate a Claude session limit.',
+    exhaust: 'Claude hit 100%. Simulated reset in',
+    reset: 'Fresh Claude reading at 0%. Today’s tokens stay.',
+    offline: 'Stale quotas give way to local tokens. Caps still work.'
+  }[mode];
+  if (mode === 'exhaust') {
+    const deadline = Date.now() + 10000;
+    timer.textContent = '10s';
+    countdown = setInterval(() => {
+      const seconds = Math.ceil((deadline - Date.now()) / 1000);
+      if (seconds <= 0) simulate('reset', true);
+      else timer.textContent = seconds + 's';
+    }, 1000);
+  }
+  // A timed reset should not dismiss settings or interrupt another model.
+  if (automatic) {
+    renderReadings();
+    if (models.hidden) configure(false);
+    return;
+  }
+  // Reveal the example for button-initiated scenarios.
+  rows.children[1].hidden = false;
+  toggles.children[1].querySelector('input').checked = true;
+  counts.checked = false;
+  renderReadings();
+  configure(false);
+  select(1);
+}
+for (const button of scenarios) button.onclick = () => simulate(button.dataset.mode);
+counts.onchange = renderReadings;
+compact.onchange = () => preview.classList.toggle('compact', compact.checked);
 
 refresh.onclick = () => {
   if (!reduced.matches) refresh.querySelector('svg').animate(
@@ -176,3 +252,20 @@ document.querySelector('a[href="#versions"]').onclick = () => {
 };
 window.addEventListener('hashchange', followHash);
 followHash();
+
+const copy = document.querySelector('#copy');
+const command = document.querySelector('#command');
+copy.hidden = false;
+copy.onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(command.textContent);
+    copy.textContent = 'Copied';
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(command);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    copy.textContent = 'Selected';
+  }
+  setTimeout(() => { copy.textContent = 'Copy'; }, 2500);
+};

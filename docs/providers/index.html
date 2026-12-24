@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI provider compatibility matrix — TokenRail</title>
+  <meta name="description" content="Check automatic log capture, shared limits, supported responses and manual imports across Claude Code, Codex, Cursor, Ollama and other tools.">
+  <link rel="canonical" href="https://yessur3808.github.io/TokenRail/providers/">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <meta name="theme-color" content="#08090e">
+  <meta property="og:title" content="AI provider compatibility matrix — TokenRail">
+  <meta property="og:description" content="Check automatic log capture, shared limits, supported responses and manual imports across Claude Code, Codex, Cursor, Ollama and other tools.">
+  <meta property="og:url" content="https://yessur3808.github.io/TokenRail/providers/">
+  <meta property="og:site_name" content="TokenRail">
+  <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg">
+  <meta property="og:image:alt" content="Sample usage rings in the TokenRail Mac source preview">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "name": "AI provider compatibility matrix \u2014 TokenRail",
+  "url": "https://yessur3808.github.io/TokenRail/providers/",
+  "description": "Check automatic log capture, shared limits, supported responses and manual imports across Claude Code, Codex, Cursor, Ollama and other tools."
+}
+  </script>
+  <link rel="icon" href="../assets/TokenRail.svg">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="wrap">
+    <a class="brand" href="../"><img width="43" height="43" src="../assets/TokenRail.svg" alt="">TokenRail</a>
+    <nav aria-label="Main">
+      <a href="../providers/">Providers</a>
+      <a href="../compare/">Compare</a>
+      <a href="../releases/">Releases</a>
+      <a href="../#live">Live demo</a>
+      <a class="github" href="https://github.com/yessur3808/TokenRail">GitHub ↗</a>
+    </nav>
+  </header>
+  <main class="wrap guide wide">
+    <h1>Provider <span>compatibility.</span></h1>
+    <p>Start with the tool that records your usage. Claude Code can write local logs, for example, while a script using the Claude API needs to pass along its response.</p>
+    <p>Mac and Ubuntu v0.8.0 include local capture, response imports and manual entry. <strong>Mac helper</strong> and the shared windows below refer to <a href="https://github.com/yessur3808/TokenRail#build-from-source">main</a> with the <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/sync">optional sync helper</a> and Python 3.14+. You can set a local budget with any method.</p>
+    <table class="matrix">
+      <caption>Provider compatibility matrix</caption>
+      <thead><tr><th scope="col">Tool or provider</th><th scope="col">Usage source</th><th scope="col">Limits and coverage</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Claude Code</th><td>Project logs</td><td>Recent Claude usage snapshot for a shared session window.</td></tr>
+        <tr><th scope="row">Codex CLI</th><td>Current and archived sessions</td><td>Weekly window from session events or an optional refresh through a signed-in Codex CLI.</td></tr>
+        <tr><th scope="row">Gemini CLI</th><td>Local chat JSON</td><td>Local counts. Gemini API responses use a separate input below.</td></tr>
+        <tr><th scope="row">OpenCode</th><td>SQLite or legacy messages</td><td>Local counts from available messages.</td></tr>
+        <tr><th scope="row">Cline, Roo Code, Kilo Code</th><td>Extension task files</td><td>Local counts for supported editor profiles.</td></tr>
+        <tr><th scope="row">Pi</th><td>Agent sessions</td><td>Local counts from completed turns.</td></tr>
+        <tr><th scope="row">Cursor</th><td>Mac helper · IDE database or local runs</td><td>Counts depend on recorded usage. The demo’s account percentage is illustrative.</td></tr>
+        <tr><th scope="row">Antigravity</th><td>Mac helper · transcripts</td><td>Modes can share a row. Inspect the breakdown or set a separate budget.</td></tr>
+        <tr><th scope="row">Grok, Copilot, Devin CLI</th><td>Mac helper · local usage records</td><td>Coverage depends on local sessions. Cloud-only activity may be missing.</td></tr>
+        <tr><th scope="row">Ollama, LM Studio</th><td>Discover installed models and send responses</td><td>Discovery starts at zero. Supply Ollama counters or OpenAI-compatible JSON to count tokens.</td></tr>
+        <tr><th scope="row">OpenAI, DeepSeek, Kimi, llama.cpp, vLLM</th><td>Send a completed response</td><td>Use Chat Completions or Responses JSON with usage fields.</td></tr>
+        <tr><th scope="row">Claude API, Gemini API</th><td>Send a completed response</td><td>Use Messages usage or GenerateContent <code>usageMetadata</code>, including cache fields when present.</td></tr>
+        <tr><th scope="row">Devin Enterprise</th><td>Import daily consumption</td><td>Use <code>tokenrail devin</code> with your ACU price, or record individual charges without duplicating dates.</td></tr>
+        <tr><th scope="row">Other dashboards</th><td>Manual entry</td><td>Enter today’s spending or token totals and choose a budget.</td></tr>
+      </tbody>
+    </table>
+    <h2>Windows 11 preview</h2>
+    <p>The separate <a href="https://github.com/yessur3808/TokenRail/tree/main/windows">Windows preview</a> reads Claude Code and Codex session files. Its daily token and spending limits apply per tool, across models. The other rows above describe Mac and Ubuntu.</p>
+    <h2>Read a percentage correctly</h2>
+    <p>A shared percentage requires a fresh account reading. After 15 minutes or a reset, whichever comes first, the Mac helper falls back to new tokens. A local budget takes priority, and a token cap includes cache reads. <a href="../#live">Simulate an outage →</a></p>
+    <h2>Connect your tools</h2>
+    <p>For automatic capture, turn on Live feed and Auto-capture, then run <code>tokenrail agents</code> to check detected sources. For responses, use <code>record</code>, <code>tap</code> or the local HTTP collector. Send one final usage summary per request to avoid double counting.</p>
+    <p><a href="../usage-guide/">Set up Claude Code and Codex</a> · <a href="https://github.com/yessur3808/TokenRail#connect-a-model">See input formats and examples</a></p>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="../"><img width="34" height="34" src="../assets/TokenRail.svg" alt="">TokenRail</a>
+    <a href="../usage-guide/">Usage guide</a>
+    <a href="../providers/">Providers</a>
+    <a href="../compare/">Compare</a>
+    <a href="../releases/">Releases</a>
+    <a href="../roadmap/">Roadmap</a>
+    <a href="../ubuntu/">Ubuntu</a>
+    <a href="../demo/">Demo</a>
+    <a href="../#faq">FAQ</a>
+    <a href="https://github.com/yessur3808/TokenRail#credits">Credits</a>
+  </footer>
+</body>
+</html>

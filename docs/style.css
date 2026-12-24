@@ -37,7 +37,7 @@ nav a:hover, footer a:hover, .compat a:hover { color: var(--mint) }
     url(assets/ribbons.svg) center / 100% 100%;
   z-index: -1;
 }
-.stage { display: grid; grid-template-columns: 53% 47%; align-items: center; min-height: clamp(558px, 44vw, 690px); padding: 40px 0 84px }
+.stage { display: grid; grid-template-columns: 53% 47%; align-items: center; min-height: clamp(558px, 44vw, 690px); padding: 28px 0 50px }
 h1, h2 { font-weight: 650; letter-spacing: -.034em; text-wrap: balance }
 h1 { font-size: clamp(60px, 6.45vw, 94px); line-height: 1.01 }
 h1 span { color: var(--mint) }
@@ -108,7 +108,7 @@ dl div:last-child dd { color: var(--blue) }
 #toggles { margin-top: .7em }
 label { justify-content: space-between; cursor: pointer; padding: .55em 0; font-size: .88em }
 input { accent-color: #6986ff; width: 1.3em; height: 1.3em; cursor: pointer }
-.hint { display: flex; justify-content: flex-end; align-items: center; gap: 9px; position: absolute; right: 0; bottom: -60px; color: #e9e9fa; width: 100% }
+.hint { display: flex; justify-content: flex-end; align-items: center; gap: 9px; position: absolute; right: 0; top: -54px; color: #e9e9fa; width: 100% }
 .hint button { display: flex; align-items: center; gap: 6px; padding: 0 12px; height: 35px; border-radius: 22px; border: 1px solid #ffffff30; background: #101120ad }
 .hint button:hover { background: #303045 }
 .hint > span { margin-left: 6px; color: #cacbe0 }
@@ -155,8 +155,8 @@ summary { font-size: clamp(18px,1.5vw,22px); font-weight: 500; letter-spacing: -
 summary::-webkit-details-marker { display: none }
 summary::after { content: "+"; color: var(--muted) }
 details[open] summary::after { content: "−"; color: var(--mint) }
-details p { padding: 0 3% 22px 0; font-size: 16px }
-footer { padding-block: 40px }
+details p { overflow-wrap: anywhere; padding: 0 3% 22px 0; font-size: 16px }
+footer { padding-block: 40px; flex-wrap: wrap; gap: clamp(18px, 2vw, 32px) }
 footer .brand { color: white; margin-right: auto; font-size: 18px }
 dialog { padding: 0 0 18px; width: min(94%, 1060px, 132vh); border-radius: 22px; background: #12121b; border: 1px solid var(--line); color: white }
 dialog::backdrop { background: #04040ae8 }
@@ -173,12 +173,12 @@ body:has(dialog[open]) { overflow: hidden }
   .split { grid-template-columns: 40% 54% }
 }
 @media(max-width: 950px) {
-  .stage { grid-template-columns: 1fr; padding: 60px 0 94px; gap: 62px }
+  .stage { grid-template-columns: 1fr; padding: 60px 0 42px; gap: 62px }
   .intro { text-align: center }
   .intro p { margin-inline: auto; max-width: 460px }
   .actions { justify-content: center }
   .hero::before { inset: auto 0 0; height: 57%; width: 100% }
-  .preview { --row: 62px; width: min(100%, 510px); justify-self: center }
+  .preview { --row: 62px }
   .hint { justify-content: center }
   .tools .wrap { display: grid; grid-template-columns: repeat(3, 1fr); padding-block: 32px; gap: 28px 12px }
   .tools span { justify-content: center; font-size: 18px }
@@ -189,11 +189,11 @@ body:has(dialog[open]) { overflow: hidden }
 @media(max-width: 600px) {
   header { height: 72px }
   nav { gap: 16px; font-size: 14px }
-  nav a:first-child { display: none }
+  nav a:not(:last-child):not(:nth-last-child(2)) { display: none }
   .github { padding: 8px 12px }
   .brand { font-size: 20px; gap: 5px }
   .brand img { width: 36px; height: 36px }
-  .stage { padding: 42px 0 92px; gap: 52px }
+  .stage { padding: 42px 0 32px; gap: 52px }
   h1 { font-size: 12.1vw }
   .intro p { font-size: 17px; margin-block: 20px 26px; max-width: 360px }
   .actions { gap: 10px }
@@ -228,8 +228,7 @@ body:has(dialog[open]) { overflow: hidden }
   *, #info { transition: none }
 }
 @media(scripting: none) {
-  .preview > :not(noscript) { display: none }
-  .preview { height: auto }
+  .lab > :not(noscript) { display: none }
   noscript img { width: 100% }
 }
 
@@ -255,4 +254,116 @@ body:has(dialog[open]) { overflow: hidden }
 @media (max-width: 375px) {
   .intro .button { padding-inline: 2.7vw }
   .intro .secondary svg { display: none }
+}
+
+/* Installation and live sample controls */
+.brew, .stats, .scenarios, .forecast { display: flex; align-items: center }
+.brew {
+  width: fit-content; max-width: 96%; gap: 12px; padding: 6px 7px 6px 14px;
+  background: #ffffff08; border: 1px solid var(--line); border-radius: 13px;
+  margin: 22px 0 16px; font-size: clamp(12px, .96vw, 14px); color: #d8dbea;
+}
+.install-command {
+  display: block; width: fit-content; margin-top: 12px; padding: 10px 14px;
+  font-size: 13px; color: #e6dafa; background: #171621; border-radius: 10px; user-select: all;
+}
+.brew code { text-align: left; line-height: 1.5; user-select: all }
+.brew button { background: #ffffff12; color: var(--mint); font-weight: 550; border-radius: 7px; padding: 9px 11px; font-size: 13px }
+.stats { gap: 24px; color: #bcbecb; font-size: 14px; font-variant-numeric: tabular-nums }
+.stats span:first-child { color: var(--mint); font-size: 18px; vertical-align: -1px }
+.stats a:hover { color: white }
+.lab { min-width: 0; width: min(100%, 510px); justify-self: end; padding-top: 54px; scroll-margin-top: 4vh }
+.lab .hint > span { order: -1; margin: 0 auto 0 0 }
+.lab .hint > span::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; background: var(--mint); box-shadow: 0 0 10px #64efff88 }
+.scenarios {
+  margin-top: 25px; border-radius: 28px; background: #0e0e1be8; padding: 4px;
+  border: 1px solid #ffffff38; font-size: clamp(13px, 1.05vw, 16px);
+}
+.scenarios button { flex: 1; color: #d4d5e4; height: 39px; border-radius: 25px; font-weight: 550 }
+.scenarios button:hover { background: var(--line) }
+.scenarios [aria-pressed=true] { background: #e3faff; color: #131222 }
+.scenarios [data-mode=exhaust][aria-pressed=true] { background: #ff9db2 }
+.outcome { text-align: center; color: #d0d2e3; font-size: 14px; line-height: 1.45; padding: 12px 2px 0; min-height: 3.8em }
+#timer { color: var(--mint); font-variant-numeric: tabular-nums }
+.forecast { gap: .7em; color: var(--blue); margin-bottom: 1em; font-size: .83em }
+.forecast svg { width: 4.4em; height: 1.3em; fill: none; stroke: currentColor; stroke-width: 2 }
+#rows .exhausted { color: #ff9db2; background: #fa3d621f }
+.light #rows .exhausted { color: #a31237 }
+#models label { padding-block: .38em }
+#toggles { padding-bottom: .33em; margin-bottom: .33em; border-bottom: 1px solid var(--line) }
+.compact { --width: var(--row) }
+.compact .reading { display: none }
+.compact .rail-top { flex-direction: column; padding: .25em 0 0 }
+.compact .rail-top button { height: 1.72em }
+.compact .rail { padding-inline: .18em }
+.explore { padding-block: clamp(56px, 6vw, 90px) }
+.explore-links a { display: flex; align-items: center; gap: 14px; font-size: 19px; padding-block: 24px; border-top: 1px solid var(--line) }
+.explore-links a:hover { color: var(--mint) }
+.explore-links a:first-child { border: 0 }
+.explore-links span { color: var(--muted); margin-left: auto; font-size: 15px }
+.explore-links a::after { content: '→'; color: var(--mint) }
+@media (max-width: 950px) {
+  footer.wrap { display: grid; grid-template-columns: repeat(5, auto); justify-content: space-between }
+  footer.wrap .brand { grid-column: 1 / -1 }
+  .lab { justify-self: center }
+  .brew { margin-inline: auto }
+  .stats { justify-content: center }
+  nav { gap: 16px; font-size: 14px }
+  .stage { gap: 40px }
+}
+@media (max-width: 720px) {
+  nav a:first-child { display: none }
+}
+@media (max-width: 600px) {
+  footer.wrap { grid-template-columns: repeat(3, auto); row-gap: 18px }
+  .brew { font-size: clamp(11px, 3vw, 13px); margin-block: 16px 12px; width: fit-content; max-width: 100%; padding-left: 10px; gap: 5px }
+  .stats { gap: 16px; font-size: 13px }
+  .forecast { font-size: max(10px, .84em) }
+  .outcome { font-size: 13px }
+  .explore-links a { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding-block: 17px }
+  .explore-links span { grid-row: 2; margin-left: 0; font-size: 14px }
+  .lab .hint { font-size: 11px }
+  .hint button { gap: 4px }
+  .guide .actions { flex-wrap: wrap }
+}
+@media (max-width: 390px) {
+  header .brand { font-size: 18px; gap: 2px }
+  header .brand img { width: 30px; height: 30px }
+  nav { gap: 12px; font-size: 13px }
+  .github { padding: 8px }
+  .lab .hint > span { width: 95px; line-height: 1.5 }
+  .lab .hint > span::before { display: none }
+  .compat { line-height: 1.75 }
+  #models label { padding-block: .2em }
+  .forecast svg { width: 3.7em }
+  .stats { gap: 10px; font-size: 12px }
+}
+
+.guide.wide { max-width: 1000px }
+.guide.wide p { max-width: 78ch }
+.back, .guide .eyebrow { display: inline-block; margin: 0 0 22px; color: var(--mint); font-size: 15px; font-weight: 550 }
+.guide .eyebrow { margin: 30px 0 0; padding-top: 32px; width: 100%; border-top: 1px solid var(--line) }
+.guide .eyebrow + h2 { margin-top: 10px }
+.guide .sources { margin-top: 42px; font-size: 15px; color: var(--muted) }
+.matrix { margin: 40px 0; border-spacing: 0; width: 100%; table-layout: fixed; text-align: left; line-height: 1.5 }
+.matrix caption { text-align: left; font-size: 22px; letter-spacing: -.03em; font-weight: 600; margin-bottom: 15px }
+.matrix th, .matrix td { padding: 18px 15px; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
+.matrix thead { color: var(--mint); font-size: 14px; background: #141524 }
+.matrix th { width: 25%; font-weight: 550 }
+.matrix td { color: #c8cad7 }
+.matrix th:last-child { width: 45% }
+.comparison th:not(:first-child) { width: 38% }
+.matrix tbody tr:hover { background: #ffffff06 }
+@media (max-width: 720px) {
+  .matrix, .matrix tbody, .matrix tbody td, .matrix tbody th, .matrix tbody tr { display: block; width: 100% }
+  .matrix caption { display: block }
+  .matrix thead { position: absolute; clip-path: inset(100%); width: 1px; height: 1px; overflow: hidden }
+  .matrix tbody tr { padding: 14px 0; border-top: 1px solid var(--line) }
+  .matrix th, .matrix td { border: 0; padding: 5px 0 }
+  .matrix th { font-size: 19px }
+  .matrix td::before { display: block; color: var(--mint); font-size: 13px; font-weight: 550; margin-bottom: 2px }
+  .matrix td:nth-child(2)::before { content: 'Usage source' }
+  .matrix td:nth-child(3)::before { content: 'Limits and coverage' }
+  .comparison td:nth-child(2)::before { content: 'TokenRail' }
+  .comparison td:nth-child(3)::before { content: attr(data-product) }
 }
