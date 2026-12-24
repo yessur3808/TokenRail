@@ -1,6 +1,6 @@
 // Public GA4 web-stream ID only. An unset ID keeps both the tag and prompt off.
 (() => {
-  const id = '';
+  const id = 'G-4R9QZBRGT4';
   const root = '/TokenRail/';
   if (!/^G-[A-Z0-9]{6,16}$/.test(id) || location.origin !== 'https://yessur3808.github.io' ||
       !location.pathname.startsWith(root)) return;

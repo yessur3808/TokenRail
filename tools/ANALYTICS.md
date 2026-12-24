@@ -2,11 +2,11 @@
 
 The desktop clients are independent of this website. The only production web origin is `https://yessur3808.github.io/TokenRail/`. On local, forked and unconfigured sites the Google tag stays off. The homepage gets release downloads and stars from the public GitHub API.
 
-## Connect the site
+## Production setup
 
 Use the personal TokenRail property in [Google Analytics](https://analytics.google.com/). Under Admin → Data streams, select the web stream matching the site above. Only its public measurement ID belongs in the `id` constant in [analytics.js](../docs/analytics.js). Keep API credentials, account addresses and Measurement Protocol secrets out of the repository.
 
-The Google tag sends a page view on configuration. Turn off page changes based on browser history in Enhanced measurement so chapter hashes do not count as page loads. Use the explicit download event below for the click metric. Do not sum it with automatic file downloads.
+The property uses Hong Kong time (UTC+8) and USD. Enhanced measurement is off. The Google tag sends one page view on configuration, so chapter changes within a page do not count as new views. Count package clicks with `download_click` alone. Automatic file downloads would double count some clicks.
 
 The site requests permission before loading GA. Test Allow, Decline and withdrawal from the footer. Confirm receipt in Realtime or DebugView with an analytics-enabled visit. Leave Google signals and advertising personalization off. Check the [tag configuration reference](https://developers.google.com/analytics/devguides/collection/ga4/reference/config) and [page view guide](https://developers.google.com/analytics/devguides/collection/ga4/views).
 
