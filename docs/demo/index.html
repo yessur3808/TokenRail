@@ -3,19 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TokenRail demo — AI usage rings and reset times on Mac</title>
-  <meta name="description" content="Watch the 20-second Mac source preview. Check the Claude session reset, see new and cached tokens for Gemini, and choose which models appear on the rail.">
+  <title>TokenRail demo — AI quota forecasts and reset times on Mac</title>
+  <meta name="description" content="See whether a Claude Code quota will last until reset. The 20-second Mac preview also shows 30 days of token history and a spending forecast.">
   <link rel="canonical" href="https://yessur3808.github.io/TokenRail/demo/">
   <meta name="robots" content="index,follow,max-image-preview:large,max-video-preview:-1">
   <meta name="theme-color" content="#08090e">
-  <meta property="og:title" content="TokenRail demo — AI usage rings and reset times on Mac">
-  <meta property="og:description" content="Watch the 20-second Mac source preview. Check the Claude session reset, see new and cached tokens for Gemini, and choose which models appear on the rail.">
+  <meta property="og:title" content="TokenRail demo — AI quota forecasts and reset times on Mac">
+  <meta property="og:description" content="See whether a Claude Code quota will last until reset. The 20-second Mac preview also shows 30 days of token history and a spending forecast.">
   <meta property="og:url" content="https://yessur3808.github.io/TokenRail/demo/">
   <meta property="og:site_name" content="TokenRail">
-  <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg">
-  <meta property="og:image:alt" content="TokenRail usage rings for several AI models in Minimal view on macOS">
-  <meta property="og:image:width" content="1920">
-  <meta property="og:image:height" content="1080">
+  <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/social-preview.jpg">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="TokenRail Mac preview comparing a 19-minute quota estimate with a reset 1 hour and 42 minutes away">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
@@ -23,16 +23,18 @@
   "@context": "https://schema.org",
   "@type": "VideoObject",
   "url": "https://yessur3808.github.io/TokenRail/demo/",
-  "name": "TokenRail demo — AI usage rings and reset times on Mac",
-  "description": "Watch the 20-second Mac source preview. Check the Claude session reset, see new and cached tokens for Gemini, and choose which models appear on the rail.",
+  "name": "TokenRail demo — AI quota forecasts and reset times on Mac",
+  "description": "See whether a Claude Code quota will last until reset. The 20-second Mac preview also shows 30 days of token history and a spending forecast.",
   "thumbnailUrl": "https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg",
-  "uploadDate": "2026-12-24T09:31:00Z",
+  "uploadDate": "2026-12-24T11:03:00Z",
   "duration": "PT20S",
   "contentUrl": "https://yessur3808.github.io/TokenRail/assets/tokenrail.mp4"
 }
   </script>
   <link rel="icon" href="../assets/TokenRail.svg">
   <link rel="stylesheet" href="../style.css">
+  <link rel="apple-touch-icon" href="../assets/tokenrail.png">
+  <script src="../analytics.js" defer></script>
 </head>
 <body>
   <header class="wrap">
@@ -50,12 +52,14 @@
     <p id="summary">This film uses sample data in the <a href="https://github.com/yessur3808/TokenRail#build-from-source">current Mac source build</a>. The stable v0.8.0 downloads have the earlier interface.</p>
     <div class="chapters">
       <a href="#t=2.5" data-time="2.5"><span>0:02</span>Hover over the orb to open the rail</a>
-      <a href="#t=5.5" data-time="5.5"><span>0:05</span>Check the shared Claude session limit and reset time</a>
-      <a href="#t=9.5" data-time="9.5"><span>0:09</span>Compare Gemini across tools and check cache reads</a>
-      <a href="#t=13" data-time="13"><span>0:13</span>Hide a model while keeping its totals</a>
+      <a href="#t=5.5" data-time="5.5"><span>0:05</span>Compare the 19-minute estimate with a reset 1h 42m away</a>
+      <a href="#t=10" data-time="10"><span>0:10</span>Inspect 30 days of token activity</a>
+      <a href="#t=13" data-time="13"><span>0:13</span>Switch to Spend to see the next 30 days</a>
     </div>
     <script>
       const video = document.querySelector('video');
+      const start = document.querySelector('[data-time="' + Number(location.hash.slice(3)) + '"]');
+      if (location.hash.startsWith('#t=') && start) video.currentTime = Number(start.dataset.time);
       for (const link of document.querySelectorAll('[data-time]')) {
         link.addEventListener('click', event => {
           if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -66,6 +70,9 @@
         });
       }
     </script>
+    <h2>What the numbers mean</h2>
+    <p>The session is 72% used. At the recent pace, the last 28% would last about 19 minutes. The provider resets in 1 hour and 42 minutes. If your pace changes, the estimate changes too.</p>
+    <p>The example records $77.63 over 30 days. Its $76.34 forecast uses completed days, including quiet ones. Actual billing depends on provider terms and your configured rates.</p>
     <p>To see a provider quota, use the Mac source build with the optional sync helper. <a href="../usage-guide/">Set up your own models →</a></p>
   </main>
   <footer class="wrap">
@@ -79,6 +86,9 @@
     <a href="../demo/">Demo</a>
     <a href="../#faq">FAQ</a>
     <a href="https://github.com/yessur3808/TokenRail#credits">Credits</a>
+    <a href="../download/">Downloads</a>
+    <a href="../press/">Press kit</a>
+    <a href="../privacy/">Privacy</a>
   </footer>
 </body>
 </html>

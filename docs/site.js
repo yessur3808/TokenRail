@@ -1,7 +1,7 @@
 // Fictional snapshots from the film. The preview never contacts an account.
 const samples = [
   { name: 'GPT-6.3 Astra', tool: 'Codex', icon: 'openai', label: 'Weekly', used: [38, 41], tokens: [69012, 72982], note: 'Shared · Resets in 2d 4h' },
-  { name: 'Opus 5.5', tool: 'Claude Code', icon: 'claude', label: 'Session', used: [72, 74], tokens: [99684, 102196], note: 'Updated just now · Resets in 18m' },
+  { name: 'Opus 5.5', tool: 'Claude Code', icon: 'claude', label: 'Session', used: [72, 74], tokens: [99684, 102196], note: 'Updated just now · Resets in 1h 42m' },
   { name: 'Gemini 4 Neon', tool: 'Cursor', icon: 'gemini', badge: 'cursor', label: 'Account', used: [54, 56], tokens: [53676, 55210], note: 'Shared · Resets in 3h 30m' },
   { name: 'Gemini 4 Neon', tool: 'Antigravity', icon: 'gemini', badge: 'antigravity-color', label: 'Tokens', tokens: [46008, 48008], total: [72648, 74648] },
   { name: 'Grok 4.7', tool: 'Grok', icon: 'grok', label: 'Cap', used: [30.3, 32.8], tokens: [24216, 26216], note: 'Daily cap · 80,000 tokens' }
@@ -64,7 +64,7 @@ function select(index) {
       <div><dt>${cap ? 'Tokens today' : 'New tokens today'}</dt><dd>${tokens.toLocaleString('en-US')}</dd></div>
       <div><dt>${secondLabel}</dt><dd>${secondValue}</dd></div>
     </dl>
-    ${forecast ? '<div class="forecast"><svg viewBox="0 0 74 20" aria-hidden="true"><path d="M1 18L12 16 19 16 24 12 36 10 40 11 52 7"/><path stroke-dasharray="3 3" d="M52 7L73 1"/></svg>At this pace · 100% in ~5m</div>' : ''}
+    ${forecast ? '<div class="forecast"><svg viewBox="0 0 74 20" aria-hidden="true"><path d="M1 18L12 16 19 16 24 12 36 10 40 11 52 7"/><path stroke-dasharray="3 3" d="M52 7L73 1"/></svg>At this pace · 100% in ~19m</div>' : ''}
     <div class="note">${note || breakdown}</div>`;
   const offset = row.offsetTop + row.offsetHeight / 2 - rows.parentElement.offsetHeight / 2;
   info.style.setProperty('--offset', offset + 'px');
@@ -260,6 +260,7 @@ copy.onclick = async () => {
   try {
     await navigator.clipboard.writeText(command.textContent);
     copy.textContent = 'Copied';
+    document.dispatchEvent(new Event('tokenrail:brew_copy'));
   } catch {
     const range = document.createRange();
     range.selectNodeContents(command);

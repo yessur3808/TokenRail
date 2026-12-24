@@ -4,18 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TokenRail — AI token and cost tracker for Mac and Ubuntu</title>
-  <meta name="description" content="Track tokens and spending on Mac and Ubuntu. Simulate a Claude Code limit and reset, compare Gemini across tools or explore offline usage in the live demo.">
+  <meta name="description" content="Track Claude Code, Codex and Gemini CLI tokens on Mac and Ubuntu. Try the quota countdown, simulate a reset and explore spending forecasts in the Mac preview.">
   <link rel="canonical" href="https://yessur3808.github.io/TokenRail/">
   <meta name="robots" content="index,follow,max-image-preview:large,max-video-preview:-1">
   <meta name="theme-color" content="#08090e">
   <meta property="og:title" content="TokenRail — AI token and cost tracker for Mac and Ubuntu">
-  <meta property="og:description" content="Track tokens and spending on Mac and Ubuntu. Simulate a Claude Code limit and reset, compare Gemini across tools or explore offline usage in the live demo.">
+  <meta property="og:description" content="Track Claude Code, Codex and Gemini CLI tokens on Mac and Ubuntu. Try the quota countdown, simulate a reset and explore spending forecasts in the Mac preview.">
   <meta property="og:url" content="https://yessur3808.github.io/TokenRail/">
   <meta property="og:site_name" content="TokenRail">
-  <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg">
-  <meta property="og:image:alt" content="TokenRail Mac preview showing shared quotas, local tokens and a token cap">
-  <meta property="og:image:width" content="1920">
-  <meta property="og:image:height" content="1080">
+  <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/social-preview.jpg">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="TokenRail Mac preview comparing a 19-minute quota estimate with a reset 1 hour and 42 minutes away">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
@@ -51,6 +51,8 @@
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
   <script src="stats.js" defer></script>
+  <link rel="apple-touch-icon" href="./assets/tokenrail.png">
+  <script src="./analytics.js" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -73,14 +75,14 @@
     <section class="hero" aria-labelledby="headline">
       <div class="wrap stage">
         <div class="intro">
-          <h1 id="headline">AI limits,<br><span>at a glance.</span></h1>
-          <p>Track tokens and spending for Claude Code, Codex and Gemini CLI. See when a shared limit resets, right at the edge of your screen.</p>
+          <h1 id="headline">Will I hit<br><span>my AI limit?</span></h1>
+          <p>Track tokens and costs for Claude Code, Codex and Gemini CLI. Try the preview to see if your quota will last until the next reset.</p>
           <div class="actions">
             <a class="button primary" aria-label="Download for Mac" href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip"><svg aria-hidden="true"><use href="#apple"/></svg>Mac</a>
             <a class="button primary" aria-label="Download for Ubuntu" href="./ubuntu/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v11l4-4 1.5 1.5L12 18l-6.5-6.5L7 10l4 4zM3 18h2v2h14v-2h2v4H3z"/></svg>Ubuntu</a>
             <a class="button secondary" href="assets/tokenrail.mp4" data-time="0"><svg aria-hidden="true"><use href="#play"/></svg>Watch demo <small>0:20</small></a>
           </div>
-          <div class="compat">Free <a href="#versions">v0.8.0</a> <b>·</b> macOS 13+ <b>·</b> Ubuntu 24.04 <b>·</b> <a href="https://github.com/yessur3808/TokenRail/tree/main/windows">Windows preview ↗</a></div>
+          <div class="compat"><a href="#versions">Free v0.8.0</a> · <a href="./download/">All builds</a> <b>·</b> macOS 13+ <b>·</b> Ubuntu 24.04 <b>·</b> <a href="https://github.com/yessur3808/TokenRail/tree/main/windows">Windows preview ↗</a></div>
           <div class="brew" role="group" aria-label="Homebrew for Mac">
             <code id="command">brew install --cask yessur3808/tokenrail/tokenrail</code>
             <button id="copy" type="button" aria-label="Copy Homebrew command" aria-live="polite" hidden>Copy</button>
@@ -136,22 +138,23 @@
     </section>
     <section id="walkthrough" class="wrap split">
       <div>
-        <h2>Watch the rail unfold.</h2>
-        <p>The interactive rail and 20-second film preview the <a href="https://github.com/yessur3808/TokenRail#build-from-source">latest Mac source build</a>. The stable v0.8.0 downloads have the earlier design.</p>
+        <h2>Will the quota last?</h2>
+        <p>At this pace, the session fills in 19 minutes. The reset is over an hour away. See how the <a href="./download/#preview">Mac preview</a> estimates time left and spending. Stable v0.8.0 uses the earlier interface.</p>
         <div class="chapters">
-          <a href="assets/tokenrail.mp4#t=5.5" data-time="5.5"><span>0:05</span>Check the Claude reset time<svg aria-hidden="true"><use href="#play"/></svg></a>
-          <a href="assets/tokenrail.mp4#t=9.5" data-time="9.5"><span>0:09</span>Compare new and cached tokens<svg aria-hidden="true"><use href="#play"/></svg></a>
-          <a href="assets/tokenrail.mp4#t=13" data-time="13"><span>0:13</span>Choose which models appear<svg aria-hidden="true"><use href="#play"/></svg></a>
+          <a href="assets/tokenrail.mp4#t=5.5" data-time="5.5"><span>0:05</span>Compare the limit estimate and reset<svg aria-hidden="true"><use href="#play"/></svg></a>
+          <a href="assets/tokenrail.mp4#t=10" data-time="10"><span>0:10</span>Explore 30 days of tokens<svg aria-hidden="true"><use href="#play"/></svg></a>
+          <a href="assets/tokenrail.mp4#t=13" data-time="13"><span>0:13</span>Forecast the next 30 days of spending<svg aria-hidden="true"><use href="#play"/></svg></a>
         </div>
       </div>
       <a class="poster" href="assets/tokenrail.mp4" data-time="0" aria-label="Play the 20-second walkthrough">
-        <img src="assets/tokenrail.jpg" loading="lazy" width="1920" height="1080" alt="TokenRail for Mac in Minimal view">
+        <img src="assets/tokenrail.jpg" loading="lazy" width="1920" height="1080" alt="Will I hit my AI limit? TokenRail for Mac in Minimal view">
         <span><svg aria-hidden="true"><use href="#play"/></svg></span>
       </a>
     </section>
     <section class="wrap split explore" aria-labelledby="explore">
       <h2 id="explore">Find your setup.</h2>
       <div class="explore-links">
+        <a href="./download/">Choose a download <span>Mac, Ubuntu and Windows preview</span></a>
         <a href="./providers/">Provider compatibility <span>Logs, quotas and API responses</span></a>
         <a href="./compare/">Compare trackers <span>CodexBar and ccusage</span></a>
         <a href="./releases/">Release notes <span>Stable vs. source</span></a>
@@ -193,7 +196,7 @@
         </details>
         <details>
           <summary>Where does my data go?</summary>
-          <p>TokenRail saves counts, model names and preferences on your computer. It reads supported local logs for usage and doesn’t save your prompts or replies. You can turn off Auto-capture in settings. This page uses sample data and requests only public repository statistics from GitHub.</p>
+          <p>TokenRail saves counts, model names and preferences on your computer. It reads supported local logs for usage and doesn’t save your prompts or replies. You can turn off Auto-capture in settings. The site uses sample data and public GitHub counters. <a href="./privacy/">Website analytics are optional.</a></p>
         </details>
       </div>
     </section>
@@ -209,11 +212,14 @@
     <a href="./demo/">Demo</a>
     <a href="./#faq">FAQ</a>
     <a href="https://github.com/yessur3808/TokenRail#credits">Credits</a>
+    <a href="./download/">Downloads</a>
+    <a href="./press/">Press kit</a>
+    <a href="./privacy/">Privacy</a>
   </footer>
   <dialog id="demo" aria-label="TokenRail walkthrough">
     <form method="dialog"><button aria-label="Close video" autofocus>×</button></form>
     <video controls playsinline preload="none" poster="assets/tokenrail.jpg" src="assets/tokenrail.mp4" aria-label="TokenRail demonstration with instrumental music" aria-describedby="transcript"></video>
-    <div id="transcript">Mac source preview with sample data. Hover over the orb to reveal the rail. Check the Claude session reset, compare Gemini in Cursor and Antigravity, then hide a model in Settings.</div>
+    <div id="transcript">Mac source preview with sample data. Hover over the orb to reveal the rail. At 72% used, the Claude session may fill in 19 minutes. Reset is 1h 42m away. Open Insights to see 30 days of tokens, then switch to Spend for a forecast.</div>
     <a href="assets/tokenrail.mp4" download>Download video</a>
   </dialog>
 </body>

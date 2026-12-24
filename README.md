@@ -1,24 +1,30 @@
 <div align="center">
-  <img src="icons/TokenRail.svg" width="84" alt="">
+  <img src="icons/TokenRail.svg" width="76" alt="">
   <h1>TokenRail</h1>
-  <p><strong>AI limits, at a glance.</strong></p>
-  <p>Track tokens and spending for Claude Code, Codex and Gemini CLI from the edge of your desktop.</p>
-  <p>
-    <a href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip"><strong>Download for Mac ↓</strong></a>
-    &nbsp; · &nbsp; <a href="https://yessur3808.github.io/TokenRail/ubuntu/"><strong>Download for Ubuntu ↓</strong></a>
-    &nbsp; · &nbsp; <a href="windows/README.md">Windows preview</a>
-    &nbsp; · &nbsp; <a href="https://yessur3808.github.io/TokenRail/">Interactive demo</a>
-    &nbsp; · &nbsp; <a href="#install">Install</a>
-    &nbsp; · &nbsp; <a href="#connect-a-model">Connect a model</a>
-  </p>
-  <a href="https://yessur3808.github.io/TokenRail/#demo"><img src="docs/assets/tokenrail.jpg" width="960" alt="TokenRail Mac preview showing a weekly quota, a session limit, local tokens and a custom cap."></a>
-  <p><a href="https://yessur3808.github.io/TokenRail/#demo">▶ Watch the 20-second Mac preview</a> &nbsp; · &nbsp; <a href="https://yessur3808.github.io/TokenRail/assets/tokenrail.mp4">1080p video</a> &nbsp; · &nbsp; <a href="docs/assets/tokenrail.jpg">Poster</a></p>
-  <sub>macOS 13+ &nbsp; · &nbsp; Ubuntu 24.04 LTS &nbsp; · &nbsp; ARM64 and x86-64</sub>
+  <p><strong>Will you hit your AI limit before it resets?</strong></p>
+  <p>Keep Claude Code, Codex and Gemini CLI token counts and costs at the edge of your desktop.</p>
+  <p><a href="https://yessur3808.github.io/TokenRail/#live"><strong>Try the interactive demo</strong></a> &nbsp; · &nbsp; <a href="https://yessur3808.github.io/TokenRail/download/"><strong>Download TokenRail</strong></a> &nbsp; · &nbsp; <a href="#install">Install</a> &nbsp; · &nbsp; <a href="#connect-a-model">Connect a model</a></p>
+  <a href="https://yessur3808.github.io/TokenRail/demo/"><img src="docs/assets/tokenrail.jpg" width="960" alt="TokenRail Mac preview. Five models show a mix of account percentages, new tokens and daily caps."></a>
+  <p><a href="https://yessur3808.github.io/TokenRail/demo/">Watch the 20-second Mac preview</a> · <a href="https://yessur3808.github.io/TokenRail/providers/">Check compatibility</a> · <a href="https://yessur3808.github.io/TokenRail/press/">Press kit</a></p>
 </div>
 
-**Which version am I seeing?** The [Mac demo](https://yessur3808.github.io/TokenRail/demo/) and [interactive rail](https://yessur3808.github.io/TokenRail/) use sample data and preview the [current source build](#build-from-source). The [stable v0.8.0 downloads](https://github.com/yessur3808/TokenRail/releases/tag/v0.8.0) use the earlier interface. Homebrew installs the same stable Mac release. Build from source for the adaptive orb, compact layout, forecasts, alerts and desktop controls.
+## Choose your build
 
-[Provider compatibility](https://yessur3808.github.io/TokenRail/providers/) · [Compare trackers](https://yessur3808.github.io/TokenRail/compare/) · [Release notes](https://yessur3808.github.io/TokenRail/releases/) · [Roadmap](https://yessur3808.github.io/TokenRail/roadmap/)
+| Platform | Get it | What to expect |
+| --- | --- | --- |
+| macOS 13+ | [Universal ZIP](https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip) · [Homebrew](#homebrew-on-macos) | Stable v0.8.0 for Intel and Apple silicon. Local tokens, costs and budgets. |
+| Ubuntu 24.04 LTS | [AMD64 or ARM64](https://yessur3808.github.io/TokenRail/ubuntu/) | Stable v0.8.0. Edge panel on X11, draggable panel on Wayland. |
+| Mac and Ubuntu preview | [Build from main](#build-from-source) | Adaptive orb, shared quotas, forecasts, history, alerts and desktop controls. |
+| Windows 11 preview | [x64 or ARM64 instructions](windows/README.md) | Separate tray app for local Claude Code and Codex activity. |
+
+**The film and live demo use sample data from the Mac preview.** In the example, a Claude Code session is 72% used. At the recent pace, it would fill in about 19 minutes. The provider’s reset is still 1 hour and 42 minutes away. [Try exhausting the session](https://yessur3808.github.io/TokenRail/#live) and watch the quota reset while today’s tokens stay put.
+
+<p align="center">
+  <a href="https://yessur3808.github.io/TokenRail/demo/#t=5.5"><img width="49%" alt="Mac preview showing a limit estimate beside the session reset" src="docs/assets/countdown.jpg"></a>
+  <a href="https://yessur3808.github.io/TokenRail/demo/#t=13"><img width="49%" alt="The spending chart uses completed days to estimate the next 30 days" src="docs/assets/forecast.jpg"></a>
+</p>
+
+[Compare trackers](https://yessur3808.github.io/TokenRail/compare/) · [Release notes](https://yessur3808.github.io/TokenRail/releases/) · [Roadmap](https://yessur3808.github.io/TokenRail/roadmap/)
 
 ## What the rail shows
 
@@ -324,6 +330,12 @@ UNIVERSAL=1 ./build.sh
 ```
 
 The script signs the bundle locally, verifies the signature and creates `dist/TokenRail-macOS.zip`. The [macOS workflow](.github/workflows/macos.yml) also checks both architectures, starts the extracted app and records a test event.
+
+## Packaging and website privacy
+
+The [desktop packaging workflow](https://github.com/yessur3808/TokenRail/actions/workflows/packages.yml) assembles tested binaries for all three operating systems from one commit. Review the [release checklist](tools/PACKAGING.md) for checksums, platform support and signing status.
+
+The web demo uses fictional data. Optional [website analytics](https://yessur3808.github.io/TokenRail/privacy/) are separate from the desktop app and your local ledger. [Website measurement guide](tools/ANALYTICS.md)
 
 ## Credits
 

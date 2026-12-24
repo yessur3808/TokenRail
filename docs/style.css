@@ -367,3 +367,37 @@ body:has(dialog[open]) { overflow: hidden }
   .comparison td:nth-child(2)::before { content: 'TokenRail' }
   .comparison td:nth-child(3)::before { content: attr(data-product) }
 }
+
+/* Download choices and the Mac preview gallery. */
+.platforms, .screens { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2rem; margin:2.25rem 0 }
+.platforms article { border-top:1px solid var(--line); padding-top:1.75rem; align-self:start }
+.platforms h2 { margin-top:0 }
+.platforms .button { display:inline-flex; margin:0 .3rem .4rem 0; font-size:1rem; padding:0 1.1rem }
+.platforms .primary { color:var(--bg) }
+.screens img { width:100%; border-radius:.85rem; display:block; margin-bottom:.8rem; aspect-ratio:1270/760; object-fit:contain; background:#090913 }
+.screens a { line-height:1.5 }
+@media(max-width:700px) {
+  .platforms,.screens { grid-template-columns:minmax(0,1fr) }
+  .guide .actions { flex-wrap:wrap }
+}
+
+footer button { color:inherit; font-weight:inherit }
+footer button:disabled { cursor:default }
+.privacy-choice { position:fixed; z-index:15; bottom:1rem; left:1rem; right:1rem; max-width:27rem; padding:1rem 1.15rem; border-radius:1rem; background:#191924; border:1px solid #ffffff38; box-shadow:0 12px 56px #0007; max-height:90vh; overflow:auto }
+.privacy-choice p { font-size:1rem; color:#ebebf4; line-height:1.4 }
+.privacy-choice a { color:var(--mint); text-decoration:underline }
+.privacy-choice div { display:flex; gap:.6rem; margin-top:.8rem }
+.privacy-choice button { flex:1; background:#303044; color:white; border-radius:1.3rem; padding:.65rem .5rem }
+.privacy-choice button:hover { background:#46465d }
+.guide p a, .guide article > a:not(.button), .screens a { color:#8eeafb; text-underline-offset:.18em }
+.guide p a:hover, .guide article > a:not(.button):hover,.screens a:hover { text-decoration:underline }
+@media (max-width: 390px) {
+  nav { gap:.75rem }
+  nav a { white-space:nowrap }
+  nav a:not(.github) { display:none }
+  .tools .wrap { padding-inline:0; gap:1.25rem .35rem }
+  .tools span { font-size:.875rem; gap:.4rem }
+  .intro .actions { flex-wrap:wrap }
+  .intro .button { flex:1 1 auto; white-space:nowrap; padding-inline:.4rem }
+  .stats { justify-content:center; flex-wrap:wrap }
+}

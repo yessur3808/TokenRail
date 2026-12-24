@@ -34,10 +34,76 @@ async function checkPages(page) {
     }
     for (const width of [1440, 951, 768, 601, 390, 320]) {
       await page.setViewportSize({width, height: 900});
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, path);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), path + ' overflows at ' + width);
     }
   }
   assert.equal(titles.size, paths.length);
+}
+
+async function checkTracking(browser) {
+  // Exercise a simulated production origin without sending any traffic to GA.
+  const page = await browser.newPage({ viewport: {width: 390, height: 844}, reducedMotion:'reduce' });
+  let loads = 0;
+  const failures = [];
+  page.on('pageerror', err => failures.push(err.message));
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.hostname === 'www.googletagmanager.com') {
+      loads++;
+      return route.fulfill({body:'', contentType:'application/javascript'});
+    }
+    if (url.hostname === 'api.github.com') return route.abort();
+    if (!url.href.startsWith(origin)) {
+      failures.push(url.hostname);
+      return route.abort();
+    }
+    let file = url.pathname.slice('/TokenRail/'.length);
+    if (!file || file.endsWith('/')) file += 'index.html';
+    if (file === 'analytics.js') return route.fulfill({contentType:'application/javascript',
+      body:fs.readFileSync(__dirname + '/analytics.js','utf8').replace(/const id = '[^']*';/, "const id = 'G-TOKENRAIL1';")});
+    return route.fulfill({path:__dirname + '/' + file});
+  });
+  await page.goto(origin+'?utm_source=producthunt&utm_medium=launch&secret=do-not-leak#live');
+  await page.locator('[data-allow=no]').click();
+  await page.reload();
+  assert.equal(loads,0);
+  assert.equal(await page.locator('.privacy-choice').isVisible(),false);
+  await page.locator('footer button').click();
+  await page.locator('[data-allow=yes]').click();
+  await page.locator('[data-mode=offline]').click();
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('tokenrail:brew_copy'));
+    document.querySelector('video').dispatchEvent(new Event('playing'));
+    document.querySelector('video').dispatchEvent(new Event('ended'));
+    document.addEventListener('click', e => e.preventDefault(), {once:true});
+    document.querySelector('a[aria-label="Download for Mac"]').click();
+  });
+  const commands = () => page.evaluate(() => dataLayer.map(x => Array.from(x)));
+  const events = await commands();
+  assert.equal(loads,1);
+  assert.equal(events.filter(row => row[0]==='config').length,1);
+  assert.equal(events[2][2].page_location, origin+'?utm_source=producthunt&utm_medium=launch');
+  assert.equal(events[2][2].allow_google_signals,false);
+  assert.deepEqual(events.filter(row => row[0]==='event').map(x=>x[1]),[
+    'demo_scenario','brew_copy','walkthrough_start','walkthrough_complete','download_click']);
+  assert.equal(events.at(-1)[2].file_name,'TokenRail-macOS.zip');
+  await page.goto(origin+'download/');
+  await page.evaluate(() => {
+    document.addEventListener('click', e => e.preventDefault());
+    document.querySelectorAll('[href$=".deb"]').forEach(el=>el.click());
+  });
+  assert.deepEqual((await commands()).filter(x=>x[1]==='download_click').map(x=>x[2].file_name),
+    ['TokenRail-ubuntu-amd64.deb','TokenRail-ubuntu-arm64.deb']);
+  await page.locator('footer button').click();
+  await Promise.all([page.waitForEvent('load'), page.locator('[data-allow=no]').click()]);
+  assert.equal(loads,2);
+  assert.equal(await page.evaluate(()=>typeof window.dataLayer),'undefined');
+  await page.addInitScript(()=>Object.defineProperty(navigator,'globalPrivacyControl',{value:true}));
+  await page.reload();
+  assert.equal(await page.locator('footer button').isDisabled(),true);
+  assert.deepEqual(failures,[]);
+  await page.close();
+  console.log('GA tag consent, click events, attribution, opt-out and GPC passed using a mocked stream.');
 }
 
 async function main() {
@@ -68,6 +134,7 @@ async function main() {
         : [{assets}, ...Array(99).fill({assets: []})]});
     });
     await checkPages(page);
+    await checkTracking(browser);
     await page.clock.install();
     await page.goto(home);
     await page.getByText('1,234 GitHub stars').waitFor();
