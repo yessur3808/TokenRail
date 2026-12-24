@@ -1,0 +1,42 @@
+name: Windows
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'windows/**'
+      - 'icons/**'
+      - '.github/workflows/windows.yml'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test local capture and budgets
+        run: dotnet run --project windows/Tests -c Release
+      - name: Build self-contained app
+        run: ./windows/package.ps1 -Architecture ${{ matrix.arch }}
+      - name: Exercise packaged desktop views in isolation
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $app = Resolve-Path windows/out/TokenRail-windows-x64/TokenRail.exe
+          $process = Start-Process -FilePath $app.Path -ArgumentList '--smoke-test' -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Desktop smoke test failed ($($process.ExitCode))" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TokenRail-windows-${{ matrix.arch }}
+          path: windows/out/TokenRail-windows-${{ matrix.arch }}/
+          if-no-files-found: error
+          retention-days: 7
