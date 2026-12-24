@@ -175,7 +175,7 @@ fn companion_claims_default_logs_and_reports_quota_without_counting_cache_twice(
     .unwrap();
     fs::write(store.join("usage.json"),r#"{"live":[{"name":"Claude Code · demo","hidden":true,"token_cap":0,"daily":0,"rates":[0,0,0,0],"days":{}}]}"#).unwrap();
     let sidecar = store.join("account-usage.json");
-    fs::write(&sidecar,r#"{"Claude Code · demo":{"used":0.25,"window":"Session","reset":4102444800,"valid_until":4102444800}}"#).unwrap();
+    fs::write(&sidecar,r#"{"Invalid":{"window":"Unknown"},"Claude Code · demo":{"used":0.25,"window":"Session","reset":4102444800,"valid_until":4102444800,"weekly":4.2}}"#).unwrap();
     let run = |action: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_tokenrail"))
             .env_clear()
@@ -191,6 +191,7 @@ fn companion_claims_default_logs_and_reports_quota_without_counting_cache_twice(
     let status = run("status");
     assert_eq!(status.lines().count(), 1);
     assert!(status.contains("Session 25% used"));
+    assert!(!status.contains("Week "));
     assert!(!status.contains("hidden"));
     let verbose = Command::new(env!("CARGO_BIN_EXE_tokenrail"))
         .env("TOKENRAIL_HOME", &store)
@@ -209,7 +210,28 @@ fn companion_claims_default_logs_and_reports_quota_without_counting_cache_twice(
     )
     .unwrap();
     assert!(run("status").contains("No quota data"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let set_quota = |until: u64| {
+        let view = serde_json::json!({"Claude Code · demo": {
+            "used":0.25, "window":"Session", "reset":now+3600,
+            "valid_until":until,"fetched_at":now-120}});
+        fs::write(&sidecar, view.to_string()).unwrap();
+    };
+    set_quota(now - 10);
+    let offline = run("status");
+    assert!(offline.contains("Cached session 25%"));
+    assert!(!offline.contains("25% used"));
+    set_quota(now + 600);
+    let restored = run("status");
+    assert!(restored.contains("Session 25% used"));
+    assert!(!restored.contains("Cached"));
+    fs::write(&sidecar, "{").unwrap();
+    assert!(run("status").contains("No quota data"));
     fs::remove_file(&sidecar).unwrap();
+    assert!(run("status").contains("No quota data"));
     assert!(run("sync").contains("1 log files"));
     fs::remove_dir_all(home).unwrap();
 }

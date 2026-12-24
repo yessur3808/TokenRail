@@ -9,6 +9,7 @@ pub enum Screen {
     #[default]
     Rail,
     Sidebar,
+    Style,
     Models,
     Costs,
     Edit(Option<usize>),
@@ -32,6 +33,8 @@ pub struct State {
     pub confirm: bool,
     #[cfg(target_os = "macos")]
     pub active_agents: usize,
+    #[cfg(target_os = "macos")]
+    pub edit_return: Option<Screen>,
 }
 
 pub const COSTS_PER_PAGE: usize = 5;

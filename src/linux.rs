@@ -37,6 +37,7 @@ enum Change {
     Currency(Currency),
     Minimal(bool),
     Capture(bool),
+    Appearance(Appearance),
 }
 
 fn apply(s: &mut State, change: Change) -> Result<(), String> {
@@ -62,6 +63,11 @@ fn apply(s: &mut State, change: Change) -> Result<(), String> {
         Change::Period(v) => s.db.settings.period = v,
         Change::Currency(v) => s.db.settings.set_currency(v),
         Change::Minimal(v) => s.db.settings.minimal = v,
+        Change::Appearance(mut style) => {
+            style.transparency = style.transparency.min(80);
+            style.blur = style.blur.min(100);
+            s.db.settings.appearance = style;
+        }
         Change::Capture(v) => s.db.settings.auto_capture = v,
     }
     Ok(())
@@ -75,17 +81,11 @@ fn snapshot(s: &State) -> Value {
             let m = &s.db.models()[i];
             let (name, source) = m.display_labels();
             let sum = s.rail_summary(i);
-            let value = match prefs.display {
-                Display::Tokens => compact(sum.headline()),
-                Display::Money => prefs.money(sum.spent),
-                Display::Percent if m.antigravity_model().is_some() => {
-                    format!("{} tok", compact(sum.headline()))
-                }
-                Display::Percent => sum.percent(),
-            };
+            let (value, caption) = sum.rail_readout(prefs);
             let reset = sum.account.map(|q| q.reset_label());
             json!({"id":m.name, "name":name, "source":source, "value":value,
-            "fraction":sum.fraction().clamp(0.,1.), "quota":sum.quota_label(), "reset":reset,
+            "caption":caption,"has_meter":sum.limit_label().is_some(),"managed":sum.managed,
+            "fraction":sum.fraction().clamp(0.,1.), "quota":m.last_account.filter(|_| sum.managed).map_or_else(|| sum.quota_label(), |q| q.historical_label()), "reset":reset,
             "tokens":sum.headline(), "input":sum.input, "output":sum.output, "cached":sum.cached,
             "write":sum.write, "total":sum.tokens, "cost":prefs.money(sum.spent)})
         })

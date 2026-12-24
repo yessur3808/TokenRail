@@ -68,6 +68,7 @@ samples.forEach((item, index) => {
   });
   button.addEventListener('click', () => {
     if (!models.hidden) configure(false);
+    refreshSample();
     select(index);
   });
   rows.append(button);
@@ -82,6 +83,37 @@ samples.forEach((item, index) => {
   toggles.append(label);
 });
 
+const refresh = document.querySelector('#refresh');
+function refreshSample() {
+  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    refresh.querySelector('svg').animate(
+      [{ transform: 'rotate(0deg)', color: '#70f6d1' }, { transform: 'rotate(360deg)' }],
+      { duration: 550, easing: 'ease-out' }
+    );
+  }
+}
+refresh.onclick = () => {
+  refreshSample();
+  // Alternate between two illustrative snapshots. No local account access.
+  const next = samples[0].used === 38;
+  const values = next ? [41, 74, 56, null, 22] : [38, 72, 54, null, 21];
+  samples.forEach((item, i) => {
+    const row = rows.children[i];
+    if (item.total) {
+      item.tokens = next ? '48.0k' : '46.0k';
+      item.total = next ? '74.6k' : '72.6k';
+      item.note = next ? 'High 32.7k  ·  Medium 15.3k' : 'High 30.7k  ·  Medium 15.3k';
+      row.lastElementChild.firstChild.nodeValue = item.tokens;
+    } else {
+      item.used = values[i];
+      row.lastElementChild.textContent = item.used + '%';
+      row.querySelector('circle:last-child').setAttribute('stroke-dasharray', item.used + ' 100');
+    }
+    row.setAttribute('aria-label', item.name + ' · ' + item.tool + ', ' +
+      (item.total ? item.tokens + ' tokens' : item.used + '%'));
+  });
+  configure(false);
+};
 settings.onclick = () => configure(models.hidden);
 document.addEventListener('pointerdown', e => {
   if (!models.hidden && !preview.contains(e.target)) configure(false);

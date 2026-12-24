@@ -65,9 +65,10 @@ p { color: #bcbecb; line-height: 1.55; font-size: 18px; letter-spacing: -.01em }
 .rail, .card { position: absolute; top: 50%; transform: translateY(-50%); border: 1px solid #ffffff24; box-shadow: 0 25px 55px -6px #05031260, 0 4px 12px #02010b30 }
 .rail { right: 0; width: var(--width); border-radius: 1.45em; background: #141519; padding: .1em .33em .55em }
 .rail-top { justify-content: space-between; padding: .6em .42em .6em .55em; font-weight: 550; font-size: .92em; border-bottom: 1px solid var(--line); margin-bottom: .25em }
-#settings { display: grid; place-items: center; height: 2.12em; width: 2.12em; border-radius: 50%; background: #25262c; font-size: 1.08em }
-#settings svg { width: 1.36em; height: 1.36em }
-#settings:hover, #settings[aria-expanded=true] { background: #3a3941 }
+.rail-top button { display: grid; place-items: center; height: 2.12em; width: 2.12em; border-radius: 50%; background: #25262c; font-size: 1.08em }
+.rail-top button svg { width: 1.36em; height: 1.36em }
+#refresh svg { fill: none }
+.rail-top button:hover, #settings[aria-expanded=true] { background: #3a3941 }
 #rows button { width: 100%; height: var(--row); display: flex; align-items: center; gap: .4em; padding-left: .3em; font-weight: 600; font-size: 1.02em; border-radius: 1em; font-variant-numeric: tabular-nums; letter-spacing: -.02em }
 #rows [aria-pressed=true] { background: #ffffff0f }
 #rows small { display: block; font-size: .72em; color: #c1c1cb; font-weight: 500 }
@@ -181,4 +182,28 @@ body:has(dialog[open]) { overflow: hidden }
   .preview > :not(noscript) { display: none }
   .preview { height: auto }
   noscript img { width: 100% }
+}
+
+/* Static install, usage and walkthrough pages. */
+.guide { max-width: 800px; padding-block: clamp(40px, 6vw, 90px); border-bottom: 1px solid var(--line) }
+.guide h1 { font-size: clamp(40px, 6vw, 72px); margin-bottom: 30px }
+.guide h2 { font-size: clamp(25px, 3vw, 36px); margin: 50px 0 16px; letter-spacing: -.025em }
+.guide p { margin-block: 18px; line-height: 1.65; overflow-wrap: anywhere }
+.guide .actions { margin: 30px 0; justify-content: flex-start }
+.guide code { font-size: .9em; color: #e6dafa }
+.guide pre { padding: 18px; border-radius: 12px; border: 1px solid var(--line); background: #171621; line-height: 1.65; font-size: 16px; overflow-x: auto }
+.guide video { width: 100%; aspect-ratio: 16/9; border-radius: 18px; border: 1px solid var(--line) }
+.intro .primary { padding-inline: 20px }
+.intro .actions { gap: 10px }
+@media (max-width: 1100px) {
+  .intro .button { padding-inline: 15px }
+}
+@media (max-width: 600px) {
+  .intro .button { padding-inline: 3vw; gap: 4px }
+  .intro .actions { gap: 6px }
+  .guide p { font-size: 16px }
+}
+@media (max-width: 375px) {
+  .intro .button { padding-inline: 2.7vw }
+  .intro .secondary svg { display: none }
 }

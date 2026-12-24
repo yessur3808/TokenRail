@@ -216,8 +216,47 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug, Default)]
+pub enum Tint {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct Appearance {
+    pub tint: Tint,
+    pub glass: bool,
+    pub transparency: u8,
+    pub blur: u8,
+}
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            tint: Tint::System,
+            glass: true,
+            transparency: 55,
+            blur: 80,
+        }
+    }
+}
+impl Appearance {
+    #[cfg(any(test, target_os = "macos"))]
+    pub fn opacity(self) -> f64 {
+        if self.glass {
+            1.0 - f64::from(self.transparency.min(80)) / 100.0
+        } else {
+            1.0
+        }
+    }
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub appearance: Appearance,
     #[serde(default)]
     pub source: Source,
     #[serde(default)]
@@ -234,14 +273,15 @@ pub struct Settings {
     /// Show expanded hover cards, token splits, sparklines, and secondary rail metrics.
     #[serde(default)]
     pub verbose: bool,
-    /// Single-line rail rows. Hover details remain independently configurable.
-    #[serde(default)]
+    /// Compact icon and value rows. Hover details remain independently configurable.
+    #[serde(default = "default_true")]
     pub minimal: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            appearance: Appearance::default(),
             source: Source::Live,
             display: Display::Percent,
             period: Period::Today,
@@ -249,7 +289,7 @@ impl Default for Settings {
             currency: None,
             auto_capture: true,
             verbose: false,
-            minimal: false,
+            minimal: true,
         }
     }
 }
@@ -301,6 +341,39 @@ pub fn compact(n: u64) -> String {
     n.to_string()
 }
 
+/// Keep more significant digits on the rail than in narrow table cells.
+/// Promote rounded values (999.99k -> 1M) without ever showing "1000k".
+pub fn rail_tokens(n: u64) -> String {
+    if n < 1000 {
+        return n.to_string();
+    }
+    for (unit, scale) in [("T", 1e12), ("B", 1e9), ("M", 1e6), ("k", 1e3)] {
+        let value = n as f64 / scale;
+        if value >= 0.99995 {
+            let digits = if value < 10. { 2 } else { 1 };
+            let count = format!("{value:.digits$}");
+            return format!(
+                "{}{unit}",
+                count.trim_end_matches('0').trim_end_matches('.')
+            );
+        }
+    }
+    n.to_string()
+}
+
+#[cfg(any(test, target_os = "macos"))]
+pub fn exact_tokens(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// A provider limit is shared by models on the account. It is independent of
 /// the selected token-history period and must never be summed across models.
 #[derive(Clone, Copy, Deserialize, Debug)]
@@ -309,6 +382,8 @@ pub struct AccountWindow {
     pub window: WindowKind,
     pub reset: i64,
     pub valid_until: i64,
+    #[serde(default)]
+    pub fetched_at: i64,
     pub weekly: Option<f64>,
 }
 #[derive(Clone, Copy, Deserialize, Debug)]
@@ -321,7 +396,26 @@ pub enum WindowKind {
 }
 impl AccountWindow {
     pub fn fresh(self, now: i64) -> bool {
-        self.reset > now && self.valid_until > now && (0.0..=1.0).contains(&self.used)
+        self.fetched_at <= now
+            && self.fetched_at > now - 900
+            && self.reset > now
+            && self.valid_until > now
+            && (0.0..=1.0).contains(&self.used)
+    }
+    pub fn retain_as_history(self, now: i64) -> bool {
+        self.fetched_at > now - 86400
+            && self.fetched_at <= now
+            && self.reset > now
+            && !self.fresh(now)
+            && (0.0..=1.0).contains(&self.used)
+    }
+    pub fn historical_label(self) -> String {
+        format!(
+            "Cached {} {} · {}",
+            self.label().to_lowercase(),
+            quota_percent(self.used),
+            Self::date_label(self.fetched_at)
+        )
     }
     pub fn label(self) -> &'static str {
         match self.window {
@@ -333,7 +427,10 @@ impl AccountWindow {
         }
     }
     pub fn reset_label(self) -> String {
-        let t = self.reset as libc::time_t;
+        Self::date_label(self.reset)
+    }
+    fn date_label(timestamp: i64) -> String {
+        let t = timestamp as libc::time_t;
         unsafe {
             let mut out: libc::tm = std::mem::zeroed();
             if libc::localtime_r(&t, &mut out).is_null() {
@@ -352,18 +449,25 @@ impl AccountWindow {
         }
     }
 }
-fn quota_percent(x: f64) -> String {
-    let v = x * 100.0;
-    if v > 0.0 && v < 0.1 {
+pub fn quota_percent(x: f64) -> String {
+    if (x - 1.).abs() <= 4. * f64::EPSILON {
+        return "100%".into();
+    }
+    if x > 0. && x < 0.001 {
         return "<0.1%".into();
     }
-    if v < 100.0 && v > 99.95 {
+    // Rounding must not claim a limit was reached or hide an overage.
+    if (0.9995..1.).contains(&x) {
         return ">99.9%".into();
     }
-    if (v - v.round()).abs() < 0.00001 {
-        format!("{v:.0}%")
+    if x > 1. && x < 1.0005 {
+        return ">100%".into();
+    }
+    let tenths = (x * 1000.).round() as u64;
+    if tenths.is_multiple_of(10) {
+        format!("{}%", tenths / 10)
     } else {
-        format!("{v:.1}%")
+        format!("{}.{}%", tenths / 10, tenths % 10)
     }
 }
 
@@ -382,6 +486,9 @@ pub struct Model {
     pub imported: bool,
     #[serde(skip)]
     pub account: Option<AccountWindow>,
+    // Historical readings are display-only. They never feed summaries or rings.
+    #[serde(skip)]
+    pub last_account: Option<AccountWindow>,
 }
 impl Model {
     /// Antigravity records reasoning modes as suffixes on Gemini IDs.
@@ -469,6 +576,7 @@ impl Model {
             hidden: false,
             imported: false,
             account: None,
+            last_account: None,
         }
     }
 
@@ -614,6 +722,51 @@ impl Summary {
             self.tokens
         }
     }
+    pub fn use_token_fallback(self) -> bool {
+        self.managed && self.account.is_none()
+    }
+    /// None means there is no denominator. A real zero still has a meter.
+    pub fn limit_label(self) -> Option<&'static str> {
+        if self.managed {
+            return self.account.map(|q| match q.window {
+                WindowKind::Week => "Weekly",
+                WindowKind::Session => "Session",
+                _ => "Account",
+            });
+        }
+        if self.budget > 0. {
+            Some("Budget")
+        } else if self.cap > 0 && !(self.tokens == 0 && self.spent > 0.) {
+            Some("Cap")
+        } else {
+            None
+        }
+    }
+    pub fn rail_readout(self, prefs: Settings) -> (String, String) {
+        match prefs.display {
+            Display::Percent if self.use_token_fallback() => {
+                (rail_tokens(self.headline()), "Tokens".into())
+            }
+            Display::Percent => (
+                self.percent(),
+                self.limit_label().unwrap_or("No limit").into(),
+            ),
+            Display::Money if self.use_token_fallback() => (
+                prefs.money(self.spent),
+                format!("{} tok", rail_tokens(self.headline())),
+            ),
+            Display::Money => (prefs.money(self.spent), self.percent()),
+            Display::Tokens => (
+                rail_tokens(self.headline()),
+                match prefs.period {
+                    Period::Today => "Today",
+                    Period::Week => "7 days",
+                    Period::Month => "30 days",
+                }
+                .into(),
+            ),
+        }
+    }
     pub fn quota_label(self) -> String {
         if let Some(q) = self.account {
             format!("{} {}", q.label(), self.percent())
@@ -672,12 +825,18 @@ impl Summary {
         }
     }
 
+    #[cfg(any(test, target_os = "macos"))]
+    pub fn call_unit(self) -> &'static str {
+        if self.calls == 1 { "call" } else { "calls" }
+    }
+
     /// Compact, single-line highest-signal telemetry caption for hover cards.
     #[cfg(any(test, target_os = "macos"))]
     pub fn card_caption(self, prefs: Settings, period: Period, day_progress: f64) -> String {
+        let unit = self.call_unit();
         if let Some(tps) = self.tok_per_sec() {
             return if self.calls > 0 {
-                format!("{tps:.0} tok/s · {} calls", self.calls)
+                format!("{tps:.0} tok/s · {} {unit}", self.calls)
             } else {
                 format!("{tps:.0} tok/s · {} out", compact(self.output))
             };
@@ -688,7 +847,7 @@ impl Summary {
                 return format!("{pct}% cached · saved {}", prefs.money(self.cache_saved));
             }
             if self.calls > 0 {
-                return format!("{pct}% cached · {} calls", self.calls);
+                return format!("{pct}% cached · {} {unit}", self.calls);
             }
             return format!("{pct}% cached");
         }
@@ -704,7 +863,7 @@ impl Summary {
         {
             let pct = (think * 100.0).round() as u64;
             return if self.calls > 0 {
-                format!("{pct}% think · {} calls", self.calls)
+                format!("{pct}% think · {} {unit}", self.calls)
             } else {
                 format!("{pct}% thinking tokens")
             };
@@ -712,13 +871,13 @@ impl Summary {
         if self.calls > 0 {
             if self.spent > 0.0 {
                 return format!(
-                    "{} calls · {}/call",
+                    "{} {unit} · {}/call",
                     self.calls,
                     prefs.money(self.spent / self.calls as f64)
                 );
             }
             return format!(
-                "{} calls · {} in / {} out",
+                "{} {unit} · {} in / {} out",
                 self.calls,
                 compact(self.input),
                 compact(self.output)
@@ -735,14 +894,13 @@ impl Summary {
                 .account
                 .map_or_else(|| "—".into(), |q| quota_percent(q.used));
         }
-        if self.budget == 0. && self.tokens == 0 && self.spent > 0. {
+        if self.limit_label().is_none() {
             return "—".into();
         }
-        let pct = self.fraction() * 100.;
-        if pct > 999. {
+        if self.fraction() > 9.99 {
             "999%+".into()
         } else {
-            format!("{pct:.0}%")
+            quota_percent(self.fraction())
         }
     }
     #[cfg(any(test, target_os = "macos"))]

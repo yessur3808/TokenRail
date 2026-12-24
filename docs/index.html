@@ -3,15 +3,51 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TokenRail — AI usage at a glance for Mac</title>
-  <meta name="description" content="Track AI tokens, costs and budgets from the edge of your Mac screen. Watch the 20-second walkthrough and try TokenRail’s Minimal view.">
+  <title>TokenRail — AI token and cost tracker for Mac and Ubuntu</title>
+  <meta name="description" content="Track Claude Code, Codex and Gemini CLI token usage on macOS and Ubuntu. Set budgets, check costs and see usage rings from your desktop. Free download.">
+  <link rel="canonical" href="https://yessur3808.github.io/TokenRail/">
+  <meta name="robots" content="index,follow,max-image-preview:large,max-video-preview:-1">
   <meta name="theme-color" content="#08090e">
-  <meta property="og:title" content="TokenRail for Mac — Your AI usage, at a glance.">
-  <meta property="og:description" content="Check tokens, costs and budgets without leaving your editor.">
+  <meta property="og:title" content="TokenRail — AI token and cost tracker for Mac and Ubuntu">
+  <meta property="og:description" content="Track Claude Code, Codex and Gemini CLI token usage on macOS and Ubuntu. Set budgets, check costs and see usage rings from your desktop. Free download.">
+  <meta property="og:url" content="https://yessur3808.github.io/TokenRail/">
+  <meta property="og:site_name" content="TokenRail">
   <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg">
+  <meta property="og:image:alt" content="TokenRail usage rings for several AI models in Minimal view on macOS">
+  <meta property="og:image:width" content="1920">
+  <meta property="og:image:height" content="1080">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "TokenRail",
+  "url": "https://yessur3808.github.io/TokenRail/",
+  "operatingSystem": [
+    "macOS 13 or later",
+    "Ubuntu 24.04 LTS"
+  ],
+  "applicationCategory": "DeveloperApplication",
+  "isAccessibleForFree": true,
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  },
+  "softwareVersion": "0.8.0",
+  "image": "https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg",
+  "description": "Local AI token usage, cost and budget tracker for Mac and Ubuntu.",
+  "downloadUrl": [
+    "https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip",
+    "https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-ubuntu-amd64.deb",
+    "https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-ubuntu-arm64.deb"
+  ],
+  "sameAs": "https://github.com/yessur3808/TokenRail"
+}
+  </script>
   <link rel="icon" href="assets/TokenRail.svg">
+  <link rel="preload" href="assets/ribbons.svg" as="image">
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
 </head>
@@ -35,16 +71,20 @@
       <div class="wrap stage">
         <div class="intro">
           <h1 id="headline">Your AI usage,<br><span>at a glance.</span></h1>
-          <p>Hover at the edge of your Mac screen to check tokens, costs and limits across your AI tools.</p>
+          <p>Track tokens, costs and budgets for Claude Code, Codex and Gemini CLI on Mac and Ubuntu.</p>
           <div class="actions">
-            <a class="button primary" href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip"><svg aria-hidden="true"><use href="#apple"/></svg>Download for Mac</a>
+            <a class="button primary" aria-label="Download for Mac" href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip"><svg aria-hidden="true"><use href="#apple"/></svg>Mac</a>
+            <a class="button primary" aria-label="Download for Ubuntu" href="./ubuntu/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v11l4-4 1.5 1.5L12 18l-6.5-6.5L7 10l4 4zM3 18h2v2h14v-2h2v4H3z"/></svg>Ubuntu</a>
             <a class="button secondary" href="assets/tokenrail.mp4" data-time="0"><svg aria-hidden="true"><use href="#play"/></svg>Watch demo <small>0:20</small></a>
           </div>
-          <div class="compat">macOS 13+ <b>·</b> Apple silicon &amp; Intel <b>·</b> <a href="#versions">Preview vs. release</a></div>
+          <div class="compat">Free download <b>·</b> macOS 13+ and Ubuntu 24.04 <b>·</b> <a href="#versions">v0.8.0</a></div>
         </div>
         <div class="preview" role="group" aria-label="Interactive Minimal view preview with sample data">
           <div class="rail">
-            <div class="rail-top">Usage <button type="button" id="settings" aria-label="Choose visible models" aria-expanded="false" aria-controls="models"><svg aria-hidden="true"><use href="#gear"/></svg></button></div>
+            <div class="rail-top">
+              <button type="button" id="refresh" aria-label="Refresh sample data" title="Refresh sample data"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14a8.2 8.2 0 1 1-2.1-7.7L20 9m0-5v5h-5"/></svg></button>
+              <button type="button" id="settings" aria-label="Choose visible models" aria-expanded="false" aria-controls="models"><svg aria-hidden="true"><use href="#gear"/></svg></button>
+            </div>
             <div id="rows"></div>
           </div>
           <div class="card" id="info" aria-live="polite" aria-atomic="true"></div>
@@ -70,7 +110,7 @@
     <section id="walkthrough" class="wrap split">
       <div>
         <h2>See it in action.</h2>
-        <p>The 20-second tour shows Minimal view with sample data from the <a href="https://github.com/yessur3808/TokenRail#build-from-source">source build</a>.</p>
+        <p>Watch the 20-second Mac demo with sample data, or follow the <a href="./usage-guide/">Claude Code and Codex setup guide</a>.</p>
         <div class="chapters">
           <a href="assets/tokenrail.mp4#t=5.5" data-time="5.5"><span>0:05</span>Check when limits reset<svg aria-hidden="true"><use href="#play"/></svg></a>
           <a href="assets/tokenrail.mp4#t=9.5" data-time="9.5"><span>0:09</span>Compare Gemini across tools<svg aria-hidden="true"><use href="#play"/></svg></a>
@@ -86,31 +126,37 @@
       <h2>Questions?</h2>
       <div>
         <details id="versions">
-          <summary>Which version shows the new rail?</summary>
-          <p>The demo shows the <a href="https://github.com/yessur3808/TokenRail#build-from-source">current source build</a>. The Mac download links to the <a href="https://github.com/yessur3808/TokenRail/releases/latest">latest release</a>. Version 0.7.0 predates Minimal view, the Models tab and Zeron sync.</p>
+          <summary>What’s new in TokenRail 0.8.0?</summary>
+          <p><a href="https://github.com/yessur3808/TokenRail/releases/tag/v0.8.0">Version 0.8.0</a> adds Ubuntu desktop packages, Minimal view and individual visibility controls. On Mac, the optional local sync helper adds account limits and reset times when available.</p>
         </details>
         <details>
-          <summary>How do I get started?</summary>
-          <p>Unzip TokenRail, move it into Applications and open it. Hover over the dot halfway down the right edge of your main display. Click a model to keep its details open. The app is ad hoc signed and isn’t notarized by Apple. See the <a href="https://github.com/yessur3808/TokenRail#install">installation guide</a> for verification instructions.</p>
+          <summary>How do I install TokenRail on Ubuntu?</summary>
+          <p>Choose the <a href="./ubuntu/">Ubuntu .deb for your processor</a> and install it with APT. On X11 the GTK panel docks at the screen edge. On Wayland you can position the floating panel by dragging its heading.</p>
+        </details>
+        <details>
+          <summary>How do I install TokenRail on a Mac?</summary>
+          <p>Unzip TokenRail, move it into Applications and open it. Hover over the orb halfway down the right edge of your main display. Click a model to keep its details open. The app is ad hoc signed and isn’t notarized by Apple. See the <a href="https://github.com/yessur3808/TokenRail#install">installation guide</a> for verification instructions.</p>
         </details>
         <details>
           <summary>Which tools can I track?</summary>
-          <p>TokenRail reads local logs from Claude Code, Codex CLI, Gemini CLI and <a href="https://github.com/yessur3808/TokenRail#connect-a-model">other agents</a>. For Cursor and Antigravity, use the optional <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/zeron">Zeron helper</a>. For Ollama, send the response through <code>tokenrail tap</code> to record usage.</p>
+          <p>TokenRail reads local logs from Claude Code, Codex CLI, Gemini CLI and <a href="https://github.com/yessur3808/TokenRail#connect-a-model">other agents</a>. On Mac, for Cursor and Antigravity use the optional <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/sync">local sync helper</a>. For Ollama, send the response through <code>tokenrail tap</code> to record usage.</p>
         </details>
         <details>
           <summary>What do the rings measure?</summary>
-          <p>Set a daily spending or token budget to see how much you’ve used. For imported models without a budget, Zeron can supply a shared account percentage and reset time. Antigravity combines reasoning modes under one model and shows new tokens when quota data is unavailable.</p>
+          <p>Set a daily spending or token budget to see how much you’ve used. On Mac, for imported models without a budget, the sync helper can supply a shared account percentage and reset time. Antigravity combines reasoning modes under one model and shows new tokens when quota data is unavailable.</p>
         </details>
         <details>
           <summary>Where does my data go?</summary>
-          <p>TokenRail saves counts, model names and preferences on your Mac. It reads supported local logs for usage and doesn’t save your prompts or replies. You can turn off Auto-capture in Sidebar settings.</p>
+          <p>TokenRail saves counts, model names and preferences on your computer. It reads supported local logs for usage and doesn’t save your prompts or replies. You can turn off Auto-capture in settings.</p>
         </details>
       </div>
     </section>
   </main>
   <footer class="wrap">
     <a class="brand" href="./"><img width="34" height="34" src="assets/TokenRail.svg" alt="">TokenRail</a>
-    <a href="https://github.com/yessur3808/TokenRail#install">Install guide</a>
+    <a href="./usage-guide/">Usage guide</a>
+    <a href="./ubuntu/">Ubuntu</a>
+    <a href="./demo/">Demo</a>
     <a href="https://github.com/yessur3808/TokenRail/releases">Releases</a>
     <a href="https://github.com/yessur3808/TokenRail#credits">Credits</a>
   </footer>

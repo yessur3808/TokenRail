@@ -9,7 +9,7 @@ trap 'rm -r "$stage"' EXIT
 mkdir -p "$stage/DEBIAN" "$stage/usr/share/tokenrail/icons" dist
 install -Dm755 target/release/tokenrail "$stage/usr/bin/tokenrail"
 install -m644 linux/rail.py "$stage/usr/share/tokenrail/"
-install -m644 icons/*.svg icons/LICENSE "$stage/usr/share/tokenrail/icons/"
+install -m644 icons/*.svg icons/orb.png icons/orb-light.png icons/traces.json icons/LICENSE "$stage/usr/share/tokenrail/icons/"
 install -Dm644 icons/TokenRail.svg "$stage/usr/share/icons/hicolor/scalable/apps/tokenrail.svg"
 install -Dm644 linux/tokenrail.desktop "$stage/usr/share/applications/tokenrail.desktop"
 cat > "$stage/DEBIAN/control" <<META

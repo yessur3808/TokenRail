@@ -1,5 +1,5 @@
 use crate::{
-    anim::{Anim, HoverTarget, RAIL_WIDTH, resting_size},
+    anim::{Anim, HoverTarget, RAIL_WIDTH, SETTINGS_CANVAS_H, SETTINGS_WIDTH, resting_size},
     capture::{
         handle_http_connection, parse_iso_day, sync_extended_roots, sync_roots,
         test_resolve_watch_dirs, watched_directories,
@@ -46,6 +46,7 @@ fn starts_empty_without_demo_data_and_migrates_legacy_demo_setting() {
     let fresh = State::load(Store::default(), 100);
     assert_eq!(fresh.db.settings.source, Source::Live);
     assert!(fresh.db.settings.auto_capture);
+    assert!(fresh.db.settings.minimal);
     assert!(fresh.db.models().is_empty());
 
     // Legacy v0.1–v0.5 usage.json with `"source":"Demo"` and `"demo_rates"` migrates cleanly to Live.
@@ -53,15 +54,15 @@ fn starts_empty_without_demo_data_and_migrates_legacy_demo_setting() {
     let decoded: Store = serde_json::from_str(legacy).unwrap();
     assert_eq!(decoded.settings.source, Source::Live);
     assert!(decoded.settings.auto_capture);
-    assert!(!decoded.settings.minimal);
+    assert!(decoded.settings.minimal);
     assert!(decoded.live.is_empty());
 
     // Verify cost accounting on real live models
     let mut s = State::load(sample_store(100), 100);
     for (i, (pct, spent, left)) in [
-        ("21%", "€0.58", "€2.19"),
-        ("73%", "€2.44", "€0.89"),
-        ("52%", "€2.60", "€2.39"),
+        ("20.9%", "€0.58", "€2.19"),
+        ("73.3%", "€2.44", "€0.89"),
+        ("52.1%", "€2.60", "€2.39"),
     ]
     .into_iter()
     .enumerate()
@@ -91,6 +92,7 @@ fn pin_survives_hover_and_exit_until_unpinned() {
     assert_eq!(s.screen, Screen::Dot);
     for screen in [
         Screen::Sidebar,
+        Screen::Style,
         Screen::Models,
         Screen::Costs,
         Screen::Edit(None),
@@ -155,7 +157,7 @@ fn local_token_budget_and_overage() {
     m.days.insert(101, u);
     m.token_cap = 1000;
     let sum = m.summary(101, Period::Today);
-    assert_eq!(sum.percent(), "120%");
+    assert_eq!(sum.percent(), "120.1%");
     assert_eq!(sum.left(Settings::default()), "0");
     assert_eq!(compact(sum.tokens), "1.2k");
 }
@@ -280,9 +282,10 @@ fn devin_uses_snapshots_and_excludes_old_dates() {
 #[test]
 fn shell_morphs_smoothly_and_settles_to_idle() {
     let mut s = State::load(sample_store(100), 100);
+    s.db.settings.minimal = false;
     let mut a = Anim::at_dot();
     assert!(a.is_idle());
-    assert_eq!(a.shell_w.value, 19.0);
+    assert_eq!(a.shell_w.value, crate::anim::HANDLE_WIDTH);
 
     // Dot -> Rail
     s.screen = Screen::Rail;
@@ -291,7 +294,8 @@ fn shell_morphs_smoothly_and_settles_to_idle() {
     assert_eq!(a.required_canvas(&s), (RAIL_WIDTH, 228.0));
 
     let mut mid_widths = Vec::new();
-    for step in 0..90 {
+    // The slower handle spring has a subpixel tail before it goes idle.
+    for step in 0..132 {
         let active = a.step(1.0 / 120.0);
         if step == 10 || step == 20 {
             mid_widths.push(a.shell_w.value);
@@ -313,9 +317,9 @@ fn shell_morphs_smoothly_and_settles_to_idle() {
     s.screen = Screen::Sidebar;
     a.sync(&s);
     assert!(!a.is_idle());
-    assert_eq!(a.required_canvas(&s), (360.0, 476.0));
+    assert_eq!(a.required_canvas(&s), (SETTINGS_WIDTH, SETTINGS_CANVAS_H));
     a.step(0.05);
-    assert!(a.shell_w.value > RAIL_WIDTH && a.shell_w.value < 355.0);
+    assert!(a.shell_w.value > RAIL_WIDTH && a.shell_w.value < SETTINGS_WIDTH - 5.0);
     // Settings content stays hidden until container expands past geometric threshold
     assert!(a.effective_settings_alpha() < 0.25);
 
@@ -325,7 +329,7 @@ fn shell_morphs_smoothly_and_settles_to_idle() {
         }
     }
     assert!(a.is_idle());
-    assert_eq!(a.shell_w.value, 360.0);
+    assert_eq!(a.shell_w.value, SETTINGS_WIDTH);
     assert_eq!(a.effective_settings_alpha(), 1.0);
 
     // Settings -> Dot minimize and mid-flight interrupt back to Rail
@@ -335,7 +339,7 @@ fn shell_morphs_smoothly_and_settles_to_idle() {
         a.step(1.0 / 120.0);
     }
     let mid_collapse = a.shell_w.value;
-    assert!(mid_collapse < 355.0 && mid_collapse > 25.0);
+    assert!(mid_collapse < SETTINGS_WIDTH - 5.0 && mid_collapse > 25.0);
 
     // Interrupt collapse mid-flight back to Rail
     s.screen = Screen::Rail;
@@ -353,6 +357,7 @@ fn shell_morphs_smoothly_and_settles_to_idle() {
 #[test]
 fn hover_card_glides_between_slots_and_clears_when_closed() {
     let mut s = State::load(sample_store(100), 100);
+    s.db.settings.minimal = false;
     let mut a = Anim::at_dot();
     s.screen = Screen::Rail;
     a.sync(&s);
@@ -432,13 +437,13 @@ fn settings_segments_and_tabs_animate_smoothly() {
     a.step(0.06);
     assert!(a.seg_pos[2].value > 0.1 && a.seg_pos[2].value < 1.9);
 
-    // Switch tab Sidebar -> Costs
+    // Switch tab Rail (0) -> Costs (2) -> Style (3)
     s.screen = Screen::Costs;
     a.sync(&s);
     assert_eq!(a.settings_prev, Some(Screen::Sidebar));
     assert_eq!(a.settings_curr, Screen::Costs);
     a.step(0.06);
-    assert!(a.costs_tab_t.value > 0.05 && a.costs_tab_t.value < 0.95);
+    assert!(a.tab_pos.value > 0.1 && a.tab_pos.value < 1.9);
 
     for _ in 0..120 {
         if !a.step(1.0 / 120.0) {
@@ -447,20 +452,49 @@ fn settings_segments_and_tabs_animate_smoothly() {
     }
     assert!(a.is_idle());
     assert_eq!(a.seg_pos[2].value, 2.0);
-    assert_eq!(a.costs_tab_t.value, 1.0);
+    assert_eq!(a.tab_pos.value, 2.0);
     assert_eq!(a.settings_prev, None);
+
+    // Style segments animate smoothly too
+    s.screen = Screen::Style;
+    s.db.settings.appearance.glass = false;
+    s.db.settings.appearance.tint = Tint::Dark;
+    a.sync(&s);
+    a.step(0.06);
+    assert!(a.tab_pos.value > 2.05 && a.tab_pos.value < 2.95);
+    assert!(a.seg_pos[3].value > 0.05 && a.seg_pos[3].value < 0.95);
+    assert!(a.seg_pos[4].value > 0.1 && a.seg_pos[4].value < 1.9);
+    for _ in 0..120 {
+        if !a.step(1.0 / 120.0) {
+            break;
+        }
+    }
+    assert!(a.is_idle());
+    assert_eq!(a.tab_pos.value, 3.0);
+    assert_eq!(a.seg_pos[3].value, 1.0);
+    assert_eq!(a.seg_pos[4].value, 2.0);
 
     // Interactive hover micro-states animate and settle cleanly
     for target in [
         HoverTarget::Gear,
+        HoverTarget::Refresh,
         HoverTarget::Close,
+        HoverTarget::Back,
+        HoverTarget::Cancel,
         HoverTarget::Save,
+        HoverTarget::Tab(0),
+        HoverTarget::Tab(2),
         HoverTarget::Currency,
         HoverTarget::AutoCapture,
         HoverTarget::Verbose,
         HoverTarget::Minimal,
         HoverTarget::Update,
+        HoverTarget::Quit,
+        HoverTarget::AddModel,
+        HoverTarget::ResetStyle,
+        HoverTarget::Remove,
         HoverTarget::CostRow(1),
+        HoverTarget::ModelEdit(1),
         HoverTarget::None,
     ] {
         a.set_hover_target(target);
@@ -472,6 +506,23 @@ fn settings_segments_and_tabs_animate_smoothly() {
         }
         assert!(a.is_idle());
     }
+}
+
+#[test]
+fn refresh_turn_settles_even_after_a_reload() {
+    let mut a = Anim::at_dot();
+    let mut s = State::load(sample_store(7), 7);
+    s.screen = Screen::Rail;
+    a.sync(&s);
+    a.refresh_turn.target += 1.0;
+    assert!(a.step(1.0 / 60.0));
+    assert!(a.refresh_turn.value > 0.0 && a.refresh_turn.value < 1.0);
+    a.sync(&s);
+    for _ in 0..240 {
+        a.step(1.0 / 120.0);
+    }
+    assert!(a.is_idle());
+    assert_eq!(a.refresh_turn.value, 1.0);
 }
 
 #[test]
@@ -611,7 +662,7 @@ fn telemetry_cache_savings_sparkline_and_tok_per_sec() {
     assert!((ls.tok_per_sec().unwrap() - 50.0).abs() < 0.01);
     assert_eq!(
         ls.card_caption(Settings::default(), Period::Today, 0.5),
-        "50 tok/s · 1 calls"
+        "50 tok/s · 1 call"
     );
 
     // llama.cpp timings + OpenAI reasoning tokens
@@ -1155,7 +1206,7 @@ fn settings_reserve_selected_slots_during_discovery_and_respect_removal() {
 
 #[test]
 fn all_eight_hover_cards_fit_and_animation_stops() {
-    use crate::anim::{CARD_GAP, CARD_WIDTH, card_height};
+    use crate::anim::{CARD_WIDTH, card_height};
     let mut s = State::load(Store::default(), 100);
     s.db.settings.source = Source::Manual;
     let mut a = Anim::at_dot();
@@ -1177,10 +1228,7 @@ fn all_eight_hover_cards_fit_and_animation_stops() {
                     assert!(a.is_idle());
                     assert_eq!(a.card_curr, Some(idx));
                     let (w, h) = a.required_canvas(&s);
-                    assert_eq!(
-                        w,
-                        crate::anim::rail_layout(&s).width + CARD_WIDTH + CARD_GAP
-                    );
+                    assert_eq!(w, crate::anim::rail_layout(&s).width + CARD_WIDTH);
                     assert_eq!(a.effective_rail_alpha(&s), 1.0);
                     assert!(a.card_slot_y.value >= -h / 2.);
                     assert!(a.card_slot_y.value + card_height(&s, idx) <= h / 2.);
@@ -1217,14 +1265,24 @@ fn account_limits_and_cache_reads_are_independent_of_token_period() {
         window: WindowKind::Session,
         reset: 100,
         valid_until: 40,
+        fetched_at: 20,
         weekly: Some(0.08),
     };
+    assert!(s.use_token_fallback());
     assert!(!q.fresh(40));
+    assert!(q.retain_as_history(40));
+    assert!(!q.retain_as_history(100));
+    assert!(!q.fresh(19));
+    m.last_account = Some(q);
+    assert_eq!(m.summary(100, Period::Today).fraction(), 0.0);
+    assert!(!serde_json::to_string(&m).unwrap().contains("account"));
+    m.last_account = None;
     assert!(q.fresh(39));
     m.account = Some(q);
     let mut total = Summary::default();
     for period in [Period::Today, Period::Week, Period::Month] {
         let s = m.summary(100, period);
+        assert!(!s.use_token_fallback());
         assert_eq!(s.fraction(), 0.05);
         assert_eq!(s.percent(), "5%");
         assert_eq!(s.left(Settings::default()), "95%");
@@ -1233,6 +1291,7 @@ fn account_limits_and_cache_reads_are_independent_of_token_period() {
     assert_eq!(total.percent(), "—");
     assert_eq!(total.left(Settings::default()), "—");
     m.token_cap = 20_000;
+    assert!(!m.summary(100, Period::Today).use_token_fallback());
     assert_eq!(m.summary(100, Period::Today).percent(), "60%");
     assert!(!serde_json::to_string(&m).unwrap().contains("account"));
 }
@@ -1258,8 +1317,8 @@ fn models_tab_keeps_individual_choices_across_pages_and_usage_updates() {
     draft.screen = Screen::Models;
     let mut anim = Anim::at_dot();
     anim.sync(&draft);
-    assert_eq!(anim.models_tab_t.value, 1.);
-    assert_eq!(resting_size(&draft), (360., 476.));
+    assert_eq!(anim.tab_pos.value, 1.);
+    assert_eq!(resting_size(&draft), (SETTINGS_WIDTH, SETTINGS_CANVAS_H));
     assert_eq!(draft.visible(), 0..5);
     draft.toggle_rail_visibility(3).unwrap();
     anim.sync(&draft);
@@ -1461,7 +1520,8 @@ fn antigravity_modes_take_one_slot_until_given_a_separate_budget() {
 
 #[test]
 fn minimal_view_round_trips_without_changing_counters_or_hover_details() {
-    let mut db = Store::default();
+    let mut db: Store = serde_json::from_str(r#"{"settings":{"minimal":false}}"#).unwrap();
+    assert!(!db.settings.minimal);
     let mut cursor = antigravity_mode("neon", 30);
     cursor.name = "Cursor · gemini-4-neon".into();
     let mut carbon = antigravity_mode("carbon-medium", 20);
@@ -1523,4 +1583,174 @@ fn minimal_view_round_trips_without_changing_counters_or_hover_details() {
     s.db.settings.minimal = false;
     assert_eq!(resting_size(&s), full);
     assert_eq!(s.db.models()[1].display_labels().0, "Gemini 4 Neon");
+}
+
+#[test]
+fn older_settings_gain_glass_and_solid_preserves_slider_values() {
+    let mut old: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.appearance, Appearance::default());
+    assert!(old.appearance.glass);
+    assert_eq!(old.appearance.blur, 80);
+    assert_eq!(old.appearance.tint, Tint::System);
+    let legacy: Appearance =
+        serde_json::from_str(r#"{"glass":true,"transparency":38,"blur":95}"#).unwrap();
+    assert_eq!(legacy.tint, Tint::System);
+    assert_eq!((legacy.transparency, legacy.blur), (38, 95));
+    assert!((0.0..1.0).contains(&old.appearance.opacity()));
+    old.appearance = Appearance {
+        tint: Tint::Light,
+        glass: false,
+        transparency: 73,
+        blur: 12,
+    };
+    let mut saved: Settings = serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert_eq!(saved.appearance, old.appearance);
+    assert_eq!(saved.appearance.opacity(), 1.);
+    saved.appearance.glass = true;
+    assert!((saved.appearance.opacity() - 0.27).abs() < 1e-6);
+    saved.appearance.transparency = 255;
+    assert!((saved.appearance.opacity() - 0.20).abs() < 1e-6);
+}
+
+#[test]
+fn orb_can_reverse_in_flight_and_skip_motion() {
+    let mut s = State::load(sample_store(100), 100);
+    let mut a = Anim::at_dot();
+    s.screen = Screen::Rail;
+    a.sync(&s);
+    for _ in 0..16 {
+        a.step(1. / 120.);
+    }
+    let center = a.unfold(1, 3);
+    assert!(center > a.unfold(0, 3) && center < 1.);
+    let distance = a.travel(center, crate::anim::rail_total_height(&s));
+    assert_eq!(a.unfold(0, 3), a.unfold(2, 3));
+    s.hide();
+    a.sync(&s);
+    assert_eq!(center, a.unfold(1, 3));
+    assert_eq!(
+        distance,
+        a.travel(center, crate::anim::rail_total_height(&s))
+    );
+    for _ in 0..120 {
+        a.step(1. / 120.);
+    }
+    assert!(a.is_idle());
+    assert_eq!(a.unfold(1, 3), 0.);
+    a.reduce_motion = true;
+    s.screen = Screen::Rail;
+    a.sync(&s);
+    assert_eq!(a.unfold(0, 3), 1.);
+    assert_eq!(a.shell_w.value, crate::anim::rail_layout(&s).width);
+    s.hide();
+    a.sync(&s);
+    assert_eq!(a.effective_dot_alpha(), 1.);
+}
+
+#[test]
+fn handle_and_rings_move_together_at_both_refresh_rates() {
+    use crate::anim::{HANDLE_WIDTH, rail_layout, rail_total_height};
+    for hz in [60, 120] {
+        for minimal in [false, true] {
+            let mut s = State::load(sample_store(100), 100);
+            s.db.settings.minimal = minimal;
+            let mut a = Anim::at_dot();
+            let width = rail_layout(&s).width;
+            let height = rail_total_height(&s);
+            for target in [Screen::Rail, Screen::Dot] {
+                s.screen = target;
+                a.sync(&s);
+                let mut previous = 0.;
+                for frame in 1..=hz * 6 / 5 {
+                    if frame == hz / 4 {
+                        a.sync(&s);
+                    }
+                    a.step(1. / f64::from(hz));
+                    let open = (a.shell_w.value - HANDLE_WIDTH) / (width - HANDLE_WIDTH);
+                    let travel = a.travel(a.unfold(1, 3), height);
+                    assert!((open - travel).abs() < 0.002);
+                    let progress = if target == Screen::Rail {
+                        open
+                    } else {
+                        1. - open
+                    };
+                    assert!(progress >= previous - 0.001 && progress - previous < 0.07);
+                    if frame == hz / 5 {
+                        assert!((0.45..0.62).contains(&progress));
+                    }
+                    if frame == hz / 2 {
+                        assert!((0.94..0.98).contains(&progress));
+                    }
+                    previous = progress;
+                }
+                assert!(a.is_idle());
+                assert_eq!(previous, 1.);
+            }
+        }
+    }
+}
+
+#[test]
+fn rail_distinguishes_local_tokens_zero_quota_and_local_limits() {
+    let prefs = Settings {
+        display: Display::Percent,
+        ..Settings::default()
+    };
+    let mut s = Summary {
+        managed: true,
+        tokens: 326_295_988,
+        cached: 322_020_475,
+        ..Default::default()
+    };
+    assert_eq!(s.limit_label(), None);
+    assert_eq!(s.rail_readout(prefs), ("4.28M".into(), "Tokens".into()));
+    assert_eq!(exact_tokens(s.headline()), "4,275,513");
+    assert_eq!(exact_tokens(0), "0");
+    assert_eq!(rail_tokens(999_999), "1M");
+    assert_eq!(rail_tokens(751_197), "751.2k");
+    let q = AccountWindow {
+        used: 0.,
+        window: WindowKind::Week,
+        reset: 10000,
+        valid_until: 10000,
+        fetched_at: 1000,
+        weekly: None,
+    };
+    assert!(q.fresh(1899));
+    assert!(!q.fresh(1900));
+    assert!(q.retain_as_history(1900));
+    s.account = Some(q);
+    assert_eq!(s.rail_readout(prefs), ("0%".into(), "Weekly".into()));
+    s.account = Some(AccountWindow {
+        used: 0.535,
+        window: WindowKind::Session,
+        ..q
+    });
+    assert_eq!(s.rail_readout(prefs), ("53.5%".into(), "Session".into()));
+    let mut s = Summary {
+        cap: 1000,
+        tokens: 303,
+        ..Default::default()
+    };
+    assert_eq!(s.rail_readout(prefs), ("30.3%".into(), "Cap".into()));
+    s.budget = 10.;
+    s.spent = 4.25;
+    assert_eq!(s.rail_readout(prefs), ("42.5%".into(), "Budget".into()));
+}
+
+#[test]
+fn rail_rounding_preserves_small_values_and_limit_crossings() {
+    for (ratio, expected) in [
+        (0., "0%"),
+        (0.00001, "<0.1%"),
+        (0.001, "0.1%"),
+        (0.9995, ">99.9%"),
+        (0.99999, ">99.9%"),
+        (1., "100%"),
+        ((0.1 + 0.2) / 0.3, "100%"),
+        (1.00001, ">100%"),
+        (1.0005, "100.1%"),
+    ] {
+        assert_eq!(quota_percent(ratio), expected);
+    }
 }

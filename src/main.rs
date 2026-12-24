@@ -98,8 +98,11 @@ fn run() -> Result<(), String> {
                     if let Some(q) = s.account {
                         quota.push_str(&format!(" used · resets {}", q.reset_label()));
                         if let Some(w) = q.weekly {
-                            quota.push_str(&format!(" · Week {:.1}%", 100.0 * w));
+                            quota.push_str(&format!(" · Week {}", model::quota_percent(w)));
                         }
+                    }
+                    if let Some(q) = m.last_account {
+                        quota.push_str(&format!(" · {}", q.historical_label()));
                     }
                     if verbose && m.hidden {
                         quota.push_str(" · hidden");

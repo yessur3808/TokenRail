@@ -1,0 +1,104 @@
+"""Schedule the initialized standalone importer in the current macOS login."""
+
+import argparse
+import os
+import plistlib
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from importlib.util import find_spec
+
+os.umask(0o077)
+ROOT = Path.home() / ".local/share/tokenrail-sync"
+STATE = ROOT / "import.json"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--codex-cli", type=Path, help="Absolute path to a signed-in Codex CLI"
+    )
+    parser.add_argument(
+        "--include-zeron",
+        action="store_true",
+        help="Also read local Zeron journals and quota cache",
+    )
+    args = parser.parse_args()
+    if sys.version_info < (3, 14) or find_spec("compression.zstd") is None:
+        parser.error("Requires Python 3.14+ with Zstandard")
+    if sys.platform != "darwin" or not STATE.exists():
+        parser.error("On macOS, run sync.py --init before scheduling")
+    label = "local.tokenrail.sync"
+    domain = f"gui/{os.getuid()}"
+    plist = Path.home() / "Library/LaunchAgents" / (label + ".plist")
+    target = ROOT / "sync.py"
+    command = [sys.executable, "-I", str(target)]
+    if args.codex_cli:
+        if (
+            not args.codex_cli.is_absolute()
+            or not args.codex_cli.is_file()
+            or not os.access(args.codex_cli, os.X_OK)
+        ):
+            parser.error("--codex-cli must be an absolute executable file")
+        command.extend(["--codex-cli", str(args.codex_cli)])
+    if args.include_zeron:
+        command.append("--include-zeron")
+    env = {"HOME": str(Path.home())}
+    if args.codex_cli:
+        # npm installations launch Node through /usr/bin/env.
+        env["PATH"] = (
+            f"{args.codex_cli.parent}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        )
+    config = dict(
+        Label=label,
+        ProgramArguments=command,
+        RunAtLoad=True,
+        StartInterval=30,
+        ThrottleInterval=3,
+        EnvironmentVariables=env,
+        ProcessType="Background",
+        LowPriorityIO=True,
+    )
+    plist.parent.mkdir(exist_ok=True, parents=True)
+    source = Path(__file__).with_name("sync.py").read_bytes()
+    old_script = target.read_bytes() if target.exists() else None
+    old_plist = plist.read_bytes() if plist.exists() else None
+    if old_plist:
+        previous = plistlib.loads(old_plist)
+        if str(target) not in previous.get("ProgramArguments", []):
+            parser.error(f"Another installation already uses {plist}")
+    loaded = (
+        subprocess.run(
+            ["launchctl", "print", f"{domain}/{label}"], capture_output=True
+        ).returncode
+        == 0
+    )
+    if loaded and not old_plist:
+        parser.error("A different agent already owns this label")
+    if loaded:
+        subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], check=True)
+    try:
+        replace(target, source)
+        replace(plist, plistlib.dumps(config))
+        subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
+    except BaseException:
+        replace(target, old_script)
+        replace(plist, old_plist)
+        if loaded:
+            subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
+        raise
+    print(f"Scheduled {label} every 30 seconds")
+
+
+def replace(path, data):
+    if data is None:
+        path.unlink(missing_ok=True)
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        temp.write(data)
+    os.replace(temp.name, path)
+
+
+if __name__ == "__main__":
+    main()

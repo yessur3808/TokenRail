@@ -200,6 +200,156 @@ class SyncTests(unittest.TestCase):
             {("Devin · dev", D): [3, 5, 0, 0], ("OpenCode · open", D): [1, 5, 4, 5]},
         )
 
+    def test_disconnect_retry_recovery_without_zeron(self):
+        name = "Codex · model"
+        sync.atom(sync.STATE, {name: {}})
+        now = 1700000000
+        first = dict(
+            window="Week",
+            used=0.32,
+            reset=now + 5000,
+            fetched_at=now,
+            valid_until=now + 900,
+        )
+        new = dict(first, used=0.42, fetched_at=now + 360, valid_until=now + 1260)
+        path = self.root / "account-usage.json"
+        with (
+            patch.object(
+                sync, "read_codex", side_effect=[first, TimeoutError, new]
+            ) as fetch,
+            patch.object(sync.time, "time") as clock,
+        ):
+            clock.return_value = now
+            self.assertTrue(sync.update_accounts(cli="codex"))
+            self.assertEqual(sync.read_json(path)[name], first)
+            clock.return_value += 299
+            self.assertFalse(sync.update_accounts(cli="codex"))
+            clock.return_value += 1
+            self.assertTrue(sync.update_accounts(cli="codex"))
+            cached = sync.read_json(path)[name]
+            self.assertEqual(cached["valid_until"], clock.return_value)
+            self.assertEqual(cached["fetched_at"], now)
+            clock.return_value += 59
+            self.assertFalse(sync.update_accounts(cli="codex"))
+            clock.return_value += 1
+            self.assertTrue(sync.update_accounts(cli="codex"))
+            self.assertEqual(sync.read_json(path)[name], new)
+            self.assertEqual(fetch.call_count, 3)
+            clock.return_value = new["reset"]
+            self.assertTrue(sync.update_accounts())
+            self.assertIsNone(sync.read_json(path)[name])
+
+    def test_click_refresh_overrides_cache_and_retry_once(self):
+        name = "Codex · demo"
+        sync.atom(sync.STATE, {name: {}})
+        request = self.root / "refresh-request"
+        now = 1700000000
+        old = dict(
+            window="Week",
+            used=0.20,
+            reset=now + 5000,
+            fetched_at=now,
+            valid_until=now + 900,
+        )
+        fresh = dict(old, used=0.34, fetched_at=now + 12, valid_until=now + 912)
+        with (
+            patch.object(sync.time, "time", return_value=now + 12),
+            patch.object(
+                sync, "read_codex", side_effect=[TimeoutError, fresh]
+            ) as fetch,
+        ):
+            sync.update_accounts(log_window=old, cli="codex")
+            fetch.assert_not_called()
+            request.touch()
+            self.assertTrue(sync.update_accounts(cli="codex"))
+            self.assertFalse(request.exists())
+            self.assertFalse(sync.update_accounts(cli="codex"))
+            request.touch()
+            self.assertTrue(sync.update_accounts(cli="codex"))
+            self.assertEqual(
+                sync.read_json(self.root / "account-usage.json")[name], fresh
+            )
+            self.assertFalse(sync.update_accounts(cli="codex"))
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_codex_log_without_cli(self):
+        name = "Codex · demo"
+        sync.atom(sync.STATE, {name: {}})
+        now = int(sync.time.time())
+        session = dict(window_minutes=300, used_percent=2, resets_at=now + 500)
+        week = dict(window_minutes=10080, used_percent=61, resets_at=now + 5000)
+        limits = dict(primary=session, secondary=week, limit_id="codex")
+        self.c.line(
+            "codex",
+            dict(
+                timestamp=NOW,
+                type="event_msg",
+                payload=dict(type="token_count", rate_limits=limits),
+            ),
+            {},
+            "f",
+            None,
+        )
+        self.c.read_limit(NOW, dict(primary=session, limit_id="other"))
+        self.assertTrue(sync.update_accounts(self.c.codex_window))
+        window = sync.read_json(self.root / "account-usage.json")[name]
+        self.assertEqual(window["window"], "Week")
+        self.assertEqual(window["used"], 0.61)
+        self.assertFalse(sync.update_accounts())
+        self.assertIsNone(
+            sync.codex_window(dict(primary=dict(week, used_percent=101)), now)
+        )
+        self.assertIsNone(
+            sync.codex_window(dict(primary=dict(week, resets_at=now)), now)
+        )
+        self.assertIsNone(
+            sync.codex_window(dict(primary=dict(week, window_minutes=1)), now)
+        )
+
+    def test_native_claude_cache_identity_expiry_and_privacy(self):
+        now = 1700000000
+        path = self.root / ".claude.json"
+        data = dict(
+            oauthAccount=dict(accountUuid="active-id"),
+            cachedUsageUtilization=dict(
+                accountUuid="active-id",
+                fetchedAtMs=now * 1000,
+                utilization=dict(
+                    five_hour=dict(utilization=0, resets_at=None),
+                    seven_day=dict(utilization=14, resets_at="2023-11-20T00:00:00Z"),
+                ),
+            ),
+        )
+        sync.atom(path, data)
+        q = sync.claude_window(now)
+        self.assertEqual(q["window"], "Week")
+        self.assertEqual(q["used"], 0.14)
+        self.assertNotIn("active-id", json.dumps(q))
+        self.assertEqual(q["valid_until"], now + 900)
+        self.assertIsNone(sync.claude_window(now + 86400))
+        data["oauthAccount"]["accountUuid"] = "another"
+        sync.atom(path, data)
+        self.assertIsNone(sync.claude_window(now))
+
+    def test_codex_protocol_no_turn(self):
+        cli = self.root / "codex"
+        cli.write_text("""#!/usr/bin/env python3
+import json, sys, time
+def read():
+    return json.loads(input())
+assert sys.argv[1:] == ["app-server"]
+assert read()["method"] == "initialize"
+print(json.dumps(dict(id=1, result={})), flush=True)
+assert read()["method"] == "initialized"
+assert read()["method"] == "account/rateLimits/read"
+print(json.dumps(dict(method="other")))
+print(json.dumps(dict(id=2, result=dict(rateLimits=dict(primary=dict(
+    usedPercent=52, windowDurationMins=10080, resetsAt=int(time.time())+5000))))), flush=True)
+assert not sys.stdin.read()
+""")
+        cli.chmod(0o700)
+        self.assertEqual(sync.read_codex(cli)["used"], 0.52)
+
     def test_quota(self):
         n = "Codex · test"
         now = 1700000000

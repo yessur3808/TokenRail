@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Track Claude Code and Codex token usage on Mac and Ubuntu</title>
+  <meta name="description" content="See where TokenRail reads Claude Code and Codex usage, check token counts, set a daily budget and understand the difference between costs and account limits.">
+  <link rel="canonical" href="https://yessur3808.github.io/TokenRail/usage-guide/">
+  <meta name="robots" content="index,follow,max-image-preview:large,max-video-preview:-1">
+  <meta name="theme-color" content="#08090e">
+  <meta property="og:title" content="Track Claude Code and Codex token usage on Mac and Ubuntu">
+  <meta property="og:description" content="See where TokenRail reads Claude Code and Codex usage, check token counts, set a daily budget and understand the difference between costs and account limits.">
+  <meta property="og:url" content="https://yessur3808.github.io/TokenRail/usage-guide/">
+  <meta property="og:site_name" content="TokenRail">
+  <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg">
+  <meta property="og:image:alt" content="TokenRail usage rings for several AI models in Minimal view on macOS">
+  <meta property="og:image:width" content="1920">
+  <meta property="og:image:height" content="1080">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "name": "Track Claude Code and Codex token usage on Mac and Ubuntu",
+  "description": "See where TokenRail reads Claude Code and Codex usage, check token counts, set a daily budget and understand the difference between costs and account limits.",
+  "url": "https://yessur3808.github.io/TokenRail/usage-guide/"
+}
+  </script>
+  <link rel="icon" href="../assets/TokenRail.svg">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="wrap">
+    <a class="brand" href="../"><img width="43" height="43" src="../assets/TokenRail.svg" alt="">TokenRail</a>
+    <nav aria-label="Main">
+      <a href="../demo/">Demo</a>
+      <a href="../#faq">FAQ</a>
+      <a class="github" href="https://github.com/yessur3808/TokenRail">GitHub ↗</a>
+    </nav>
+  </header>
+  <main class="wrap guide">
+    <h1>Track Claude Code and Codex <span>token usage.</span></h1>
+    <p>TokenRail reads usage counters from local coding sessions. Start with the <a href="https://github.com/yessur3808/TokenRail#install">Mac app</a> or the <a href="../ubuntu/">Ubuntu package</a>. The local log importer needs no provider API key.</p>
+    <h2>1. Find your sessions</h2>
+    <p>Open settings and select Live feed with Auto-capture enabled. Run a task in the agent you want to track. Claude Code usually writes project logs under <code>~/.claude/projects</code>. Codex CLI uses <code>~/.codex/sessions</code> and <code>~/.codex/archived_sessions</code>. Cloud-only activity may be missing.</p>
+    <h2>2. Check the numbers</h2>
+    <p>These commands list detected agents, import recent events and print the token breakdown. On macOS, set the path first.</p>
+    <pre><code>rail=/Applications/TokenRail.app/Contents/MacOS/tokenrail
+"$rail" agents
+"$rail" sync
+"$rail" status --verbose</code></pre>
+    <p>On Ubuntu the installed command is already on your path.</p>
+    <pre><code>tokenrail agents
+tokenrail sync
+tokenrail status --verbose</code></pre>
+    <p>If a session is missing, compare the paths shown by <code>agents</code> with your agent’s actual log folder. Custom locations can depend on <code>CLAUDE_CONFIG_DIR</code> or <code>CODEX_HOME</code>. Save or close settings to refresh the panel.</p>
+    <h2>3. Set a daily budget</h2>
+    <p>On Mac, open Token costs. On Ubuntu, click a model name in settings. To track tokens, set the spending limit to zero and choose a token limit. With a 100,000-token limit, 25,000 processed tokens fill a quarter of the ring. The budget is a visual guide and won’t stop requests.</p>
+    <p>For a cost estimate, enter the model’s prices per million input, output, cache-read and cache-write tokens. Without rates or a direct charge, spending can show zero even when tokens are increasing.</p>
+    <h2>Why do usage percentages differ?</h2>
+    <p>A daily budget measures a limit you set. On Mac, the optional <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/sync">local sync helper</a> can instead display a shared account quota and its reset time for imported models without a custom limit. Several models may share that percentage. If a quota is unavailable, version 0.8.1 shows local token counts. Cached percentages are labeled with the time they were recorded.</p>
+    <p>For these imports, new tokens exclude cache reads. For example, 1,000 uncached input tokens, 250 output tokens and 300 cache reads give 1,250 new tokens and 1,550 processed tokens.</p>
+    <p><a href="../demo/">Watch the 20-second Mac walkthrough →</a></p>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="../"><img width="34" height="34" src="../assets/TokenRail.svg" alt="">TokenRail</a>
+    <a href="../usage-guide/">Usage guide</a>
+    <a href="../ubuntu/">Ubuntu</a>
+    <a href="../demo/">Demo</a>
+    <a href="https://github.com/yessur3808/TokenRail/releases">Releases</a>
+  </footer>
+</body>
+</html>

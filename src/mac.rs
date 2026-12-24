@@ -1,5 +1,7 @@
 use objc2::AnyThread;
 mod draw;
+mod glass;
+mod orb;
 use crate::{
     anim::{self, Anim, HoverTarget},
     capture,
@@ -39,6 +41,30 @@ pub fn notify() {
             .postNotificationName_object_userInfo_deliverImmediately(channel(), None, None, true)
     });
 }
+// The per-user job owns its interpreter, capture options and provider paths.
+// Never execute a script or read credentials from the app's data directory.
+fn request_companion_refresh() {
+    if std::env::var_os("TOKENRAIL_HOME").is_some() {
+        return;
+    }
+    let dir = directory();
+    if !dir.join("account-usage.json").is_file() {
+        return;
+    }
+    let marker = dir.join("refresh-request");
+    if let Err(e) = std::fs::File::create_new(marker)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return;
+    }
+    // Don't interrupt an active import. A busy job can pick the request
+    // up on its next scheduled pass.
+    let uid = unsafe { libc::getuid() };
+    let _ = std::process::Command::new("/bin/launchctl")
+        .args(["kickstart", &format!("gui/{uid}/local.tokenrail.sync")])
+        .output();
+}
+
 fn notify_update() {
     autoreleasepool(|_| unsafe {
         NSDistributedNotificationCenter::defaultCenter()
@@ -190,14 +216,116 @@ mod fsevents {
     }
 }
 
-const MODEL_ROW_HEIGHT: f64 = 49.0;
+const SETTINGS_PAD: f64 = 16.0;
+const SETTINGS_CONTENT_W: f64 = anim::SETTINGS_WIDTH - 2.0 * SETTINGS_PAD; // 364.0
+const HEADER_Y: f64 = 26.0;
+const TAB_BAR_Y: f64 = 46.0;
+const TAB_BAR_H: f64 = 36.0;
+const FOOTER_DIVIDER_Y: f64 = 464.0;
+const FOOTER_BTN_Y: f64 = 474.0;
+const FOOTER_BTN_H: f64 = 36.0;
+const CANCEL_BTN_W: f64 = 104.0;
+const SAVE_BTN_X: f64 = 128.0;
+const SAVE_BTN_W: f64 = 252.0;
+
+const MODEL_ROW_HEIGHT: f64 = 54.0;
 fn model_row_y(slot: usize) -> f64 {
-    129.0 + slot as f64 * MODEL_ROW_HEIGHT
+    130.0 + (slot as f64 + 0.5) * MODEL_ROW_HEIGHT
 }
 
-const COST_ROW_HEIGHT: f64 = 27.0;
+const COST_ROW_HEIGHT: f64 = 34.0;
 fn cost_row_y(slot: usize) -> f64 {
-    100.0 + slot as f64 * COST_ROW_HEIGHT
+    158.0 + (slot as f64 + 0.5) * COST_ROW_HEIGHT
+}
+
+const PREF_CARD_Y: f64 = 228.0;
+const PREF_ROW_H: f64 = 38.0;
+fn pref_row_rect(row: usize) -> NSRect {
+    rect(
+        SETTINGS_PAD,
+        PREF_CARD_Y + row as f64 * PREF_ROW_H,
+        SETTINGS_CONTENT_W,
+        PREF_ROW_H,
+    )
+}
+
+const UPDATE_PILL_RECT: NSRect = NSRect::new(NSPoint::new(16.0, 426.0), NSSize::new(270.0, 30.0));
+const QUIT_BTN_RECT: NSRect = NSRect::new(NSPoint::new(294.0, 426.0), NSSize::new(86.0, 30.0));
+const ADD_BTN_MODELS: NSRect = NSRect::new(NSPoint::new(308.0, 96.0), NSSize::new(72.0, 26.0));
+const ADD_BTN_COSTS: NSRect = NSRect::new(NSPoint::new(284.0, 95.0), NSSize::new(96.0, 28.0));
+const RESET_STYLE_RECT: NSRect = NSRect::new(NSPoint::new(122.0, 412.0), NSSize::new(152.0, 32.0));
+const BACK_BTN_RECT: NSRect = NSRect::new(NSPoint::new(16.0, 13.0), NSSize::new(68.0, 26.0));
+
+struct EditLayout {
+    card1: NSRect,
+    card2: NSRect,
+    card3: Option<NSRect>,
+    fields: Vec<NSRect>,
+    remove_rect: Option<NSRect>,
+    hint_y: f64,
+}
+
+/// Shared geometry for the Edit screen so drawn input wells and native `NSTextField`
+/// subviews never drift apart across Live/Manual or New/Existing combinations.
+fn edit_layout(has_name: bool, manual: bool) -> EditLayout {
+    let mut fields = Vec::with_capacity(10);
+    let c1_y = 84.0;
+    let lim_y = if has_name {
+        fields.push(rect(30.0, 105.0, 336.0, 24.0));
+        147.0
+    } else {
+        97.0
+    };
+    fields.push(rect(30.0, lim_y + 9.0, 162.0, 24.0));
+    fields.push(rect(204.0, lim_y + 9.0, 162.0, 24.0));
+    let c1_bot = lim_y + 43.0;
+    let card1 = rect(SETTINGS_PAD, c1_y, SETTINGS_CONTENT_W, c1_bot - c1_y);
+
+    let c2_y = c1_bot + 8.0;
+    fields.push(rect(30.0, c2_y + 38.0, 162.0, 24.0));
+    fields.push(rect(204.0, c2_y + 38.0, 162.0, 24.0));
+    fields.push(rect(30.0, c2_y + 82.0, 162.0, 24.0));
+    fields.push(rect(204.0, c2_y + 82.0, 162.0, 24.0));
+    let c2_bot = c2_y + 116.0;
+    let card2 = rect(SETTINGS_PAD, c2_y, SETTINGS_CONTENT_W, c2_bot - c2_y);
+
+    let (card3, last_bot) = if manual {
+        let c3_y = c2_bot + 8.0;
+        fields.push(rect(30.0, c3_y + 38.0, 106.0, 24.0));
+        fields.push(rect(145.0, c3_y + 38.0, 106.0, 24.0));
+        fields.push(rect(260.0, c3_y + 38.0, 106.0, 24.0));
+        let c3_bot = c3_y + 72.0;
+        (
+            Some(rect(SETTINGS_PAD, c3_y, SETTINGS_CONTENT_W, c3_bot - c3_y)),
+            c3_bot,
+        )
+    } else {
+        (None, c2_bot)
+    };
+
+    let remove_rect =
+        (!has_name).then(|| rect(SETTINGS_PAD, last_bot + 12.0, SETTINGS_CONTENT_W, 32.0));
+    let hint_y = if remove_rect.is_some() {
+        (last_bot + 58.0).min(444.0)
+    } else {
+        (last_bot + 20.0).min(444.0)
+    };
+
+    EditLayout {
+        card1,
+        card2,
+        card3,
+        fields,
+        remove_rect,
+        hint_y,
+    }
+}
+
+fn contains(r: NSRect, x: f64, y: f64) -> bool {
+    x >= r.origin.x
+        && x <= r.origin.x + r.size.width
+        && y >= r.origin.y
+        && y <= r.origin.y + r.size.height
 }
 
 fn anchored_frame(screen_frame: NSRect, w: f64, h: f64) -> NSRect {
@@ -207,7 +335,33 @@ fn anchored_frame(screen_frame: NSRect, w: f64, h: f64) -> NSRect {
 }
 
 #[derive(Clone, Copy)]
+enum Slider {
+    Transparency,
+    Blur,
+}
+
+impl Slider {
+    const INSET: f64 = 30.;
+    const LENGTH: f64 = anim::SETTINGS_WIDTH - 2. * Self::INSET;
+
+    fn limit(self) -> u8 {
+        match self {
+            Self::Transparency => 80,
+            Self::Blur => 100,
+        }
+    }
+    fn value_at(self, x: f64, right: f64) -> u8 {
+        let left = right - Self::INSET - Self::LENGTH;
+        (((x - left) / Self::LENGTH).clamp(0., 1.) * f64::from(self.limit())).round() as u8
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Action {
+    Style,
+    Slide(Slider),
+    ResetStyle,
+    Refresh,
     Pin(usize),
     Page(isize),
     Sidebar,
@@ -222,7 +376,7 @@ enum Action {
     Minimal,
     ToggleModel(usize),
     Update,
-    Detail,
+    SetDetail(bool),
     Select(usize, usize),
     Quit,
     Remove,
@@ -230,15 +384,20 @@ enum Action {
 
 #[derive(Default)]
 struct Data {
+    drag: Cell<Option<Slider>>,
     state: RefCell<State>,
     anim: RefCell<Anim>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     last_tick: Cell<Option<Instant>>,
     fields: RefCell<Vec<Retained<NSTextField>>>,
     icons: RefCell<draw::Icons>,
+    orb: std::cell::OnceCell<orb::Orb>,
+    glass: std::cell::OnceCell<glass::Glass>,
     hits: RefCell<Vec<(NSRect, Action)>>,
     update: Arc<Mutex<UpdateState>>,
     last_capture: Cell<Option<Instant>>,
+    last_click_refresh: Cell<Option<Instant>>,
+    last_write: Cell<[Option<std::time::SystemTime>; 2]>,
     capture_running: Arc<AtomicBool>,
     watcher: RefCell<Option<fsevents::AgentWatcher>>,
 }
@@ -270,6 +429,14 @@ define_class!(
         fn first(&self, _event: Option<&NSEvent>) -> bool {
             true
         }
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidChangeEffectiveAppearance]; }
+            if let Some(orb) = self.ivars().orb.get() {
+                orb.set_appearance(&self.effectiveAppearance());
+            }
+            self.setNeedsDisplay(true);
+        }
         #[unsafe(method(drawRect:))]
         fn draw(&self, dirty: NSRect) {
             NSColor::clearColor().setFill();
@@ -286,6 +453,9 @@ define_class!(
                 hits: &mut data.hits.borrow_mut(),
                 canvas_w: bounds.size.width,
                 canvas_h: bounds.size.height,
+                opacity: if data.glass.get().is_some_and(|g|g.reduced.get()) {1.0} else {
+                    data.state.borrow().db.settings.appearance.opacity()
+                },
             }
             .paint(&data.state.borrow(), &data.anim.borrow(), &update);
         }
@@ -366,9 +536,31 @@ define_class!(
                         && p.y < r.origin.y + r.size.height
                 })
                 .map(|(_, a)| *a);
-            if let Some(action) = hit {
+            if let Some(Action::Slide(slider)) = hit {
+                self.ivars().drag.set(Some(slider));
+                self.adjust_slider(p.x, slider);
+            } else if let Some(action) = hit {
                 self.action(action)
+            } else {
+                let state = self.ivars().state.borrow();
+                let size = self.bounds().size;
+                let refresh = state.screen == Screen::Dot || (state.screen == Screen::Rail
+                    && self.point_in_rail_ui(&state, p, size.width, size.height));
+                drop(state);
+                if refresh {
+                    self.action(Action::Refresh);
+                }
             }
+        }
+        #[unsafe(method(mouseDragged:))]
+        fn drag_slider(&self, event: &NSEvent) {
+            if let Some(slider) = self.ivars().drag.get() {
+                self.adjust_slider(self.convertPoint_fromView(event.locationInWindow(), None).x, slider);
+            }
+        }
+        #[unsafe(method(mouseUp:))]
+        fn end_drag(&self, _event: &NSEvent) {
+            self.ivars().drag.set(None);
         }
         #[unsafe(method(rightMouseDown:))]
         fn menu(&self, _event: &NSEvent) {
@@ -386,6 +578,32 @@ define_class!(
                 Screen::Dot | Screen::Rail
             ) {
                 self.reload(false)
+            }
+            self.sync_anim_and_paint();
+        }
+        // Recover missed distributed notifications and expire old quotas even
+        // if the helper is suspended. Never reload an unsaved settings draft.
+        #[unsafe(method(checkUsage:))]
+        fn check_usage(&self, _timer: &NSTimer) {
+            let state = self.ivars().state.borrow();
+            if !matches!(state.screen, Screen::Dot | Screen::Rail) { return; }
+            let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
+            let expired = state.db.live.iter().any(|m| {
+                m.account.is_some_and(|q| !q.fresh(now)) ||
+                m.last_account.is_some_and(|q| !q.retain_as_history(now))
+            });
+            drop(state);
+            if expired || self.ivars().last_write.get() != Self::usage_modified() {
+                self.reload(false);
+                self.sync_anim_and_paint();
+            }
+        }
+        #[unsafe(method(motionChanged:))]
+        fn motion_changed(&self, _notification: &NSNotification) {
+            let ws = NSWorkspace::sharedWorkspace();
+            self.ivars().anim.borrow_mut().reduce_motion = ws.accessibilityDisplayShouldReduceMotion();
+            if let Some(glass) = self.ivars().glass.get() {
+                glass.reduced.set(ws.accessibilityDisplayShouldReduceTransparency());
             }
             self.sync_anim_and_paint();
         }
@@ -451,11 +669,11 @@ impl Rail {
         if p.x >= left && p.x <= canvas_w {
             return (p.y - cy).abs() <= anim::rail_total_height(s) * 0.5;
         }
-        // Include the gutter and the path of the gliding card.
+        // Keep the card open as the pointer crosses the join while it glides.
         let a = self.ivars().anim.borrow();
         let y = a.card_slot_y;
         s.open().is_some()
-            && p.x >= left - anim::CARD_GAP - anim::CARD_WIDTH
+            && p.x >= left - anim::CARD_WIDTH
             && p.x < left
             && p.y >= cy + y.value.min(y.target) - 6.0
             && p.y <= cy + (y.value + a.card_h.value).max(y.target + a.card_h.target) + 6.0
@@ -502,10 +720,12 @@ impl Rail {
                     } else if (0.0..anim::rail_slots_height(&s)).contains(&row_y) {
                         s.rail_visible().nth((row_y / layout.row) as usize)
                     } else {
-                        if p.x >= canvas_w - layout.header
-                            && (top..top + layout.header).contains(&p.y)
-                        {
-                            new_hover_target = HoverTarget::Gear;
+                        if (top..top + layout.header).contains(&p.y) {
+                            new_hover_target = if p.x >= canvas_w - layout.header {
+                                HoverTarget::Gear
+                            } else {
+                                HoverTarget::Refresh
+                            };
                         }
                         None
                     };
@@ -519,53 +739,90 @@ impl Rail {
                         should_delay_hide = true;
                     }
                 }
-                Screen::Sidebar | Screen::Models | Screen::Costs | Screen::Edit(_) => {
-                    let ox = canvas_w - 360.0;
+                Screen::Sidebar
+                | Screen::Style
+                | Screen::Models
+                | Screen::Costs
+                | Screen::Edit(_) => {
+                    let ox = canvas_w - anim::SETTINGS_WIDTH;
                     let oy = center_y - anim::SETTINGS_ORIGIN;
                     let lx = p.x - ox;
                     let ly = p.y - oy;
-                    if (lx - 326.0).hypot(ly - 51.0) <= 18.0 {
+                    let cancel_rect = rect(SETTINGS_PAD, FOOTER_BTN_Y, CANCEL_BTN_W, FOOTER_BTN_H);
+                    let save_rect = rect(SAVE_BTN_X, FOOTER_BTN_Y, SAVE_BTN_W, FOOTER_BTN_H);
+                    if (lx - 366.0).hypot(ly - HEADER_Y) <= 17.0 {
                         new_hover_target = HoverTarget::Close;
-                    } else if (16.0..=344.0).contains(&lx) && (421.0..=466.0).contains(&ly) {
+                    } else if contains(save_rect, lx, ly) {
                         new_hover_target = HoverTarget::Save;
-                    } else if s.screen == Screen::Sidebar
-                        && (14.0..=346.0).contains(&lx)
-                        && (257.0..=285.0).contains(&ly)
+                    } else if contains(cancel_rect, lx, ly) {
+                        new_hover_target = HoverTarget::Cancel;
+                    } else if matches!(s.screen, Screen::Edit(_)) && contains(BACK_BTN_RECT, lx, ly)
                     {
-                        new_hover_target = HoverTarget::AutoCapture;
-                    } else if s.screen == Screen::Sidebar
-                        && (14.0..=346.0).contains(&lx)
-                        && (287.0..=315.0).contains(&ly)
+                        new_hover_target = HoverTarget::Back;
+                    } else if !matches!(s.screen, Screen::Edit(_))
+                        && (SETTINGS_PAD..=SETTINGS_PAD + SETTINGS_CONTENT_W).contains(&lx)
+                        && (TAB_BAR_Y..=TAB_BAR_Y + TAB_BAR_H).contains(&ly)
                     {
-                        new_hover_target = HoverTarget::Minimal;
-                    } else if s.screen == Screen::Sidebar
-                        && (14.0..=346.0).contains(&lx)
-                        && (317.0..=345.0).contains(&ly)
-                    {
-                        new_hover_target = HoverTarget::Verbose;
-                    } else if s.screen == Screen::Sidebar
-                        && (14.0..=214.0).contains(&lx)
-                        && (348.0..=381.0).contains(&ly)
-                    {
-                        new_hover_target = HoverTarget::Currency;
-                    } else if s.screen == Screen::Sidebar
-                        && (14.0..=346.0).contains(&lx)
-                        && (382.0..=412.0).contains(&ly)
-                    {
-                        new_hover_target = HoverTarget::Update;
-                    } else if matches!(s.screen, Screen::Models | Screen::Costs)
-                        && (12.0..=348.0).contains(&lx)
-                    {
-                        for slot in 0..s.visible().len() {
-                            let (ry, height) = if s.screen == Screen::Models {
-                                (model_row_y(slot), MODEL_ROW_HEIGHT)
-                            } else {
-                                (cost_row_y(slot), COST_ROW_HEIGHT)
-                            };
-                            if (ly - ry).abs() <= height / 2.0 {
-                                new_hover_target = HoverTarget::CostRow(slot);
-                                break;
+                        let step = (SETTINGS_CONTENT_W - 6.0) / 4.0;
+                        let idx = (((lx - (SETTINGS_PAD + 3.0)) / step).floor() as isize)
+                            .clamp(0, 3) as usize;
+                        new_hover_target = HoverTarget::Tab(idx);
+                    } else if s.screen == Screen::Sidebar {
+                        if contains(pref_row_rect(0), lx, ly) {
+                            new_hover_target = HoverTarget::Minimal;
+                        } else if contains(pref_row_rect(1), lx, ly) {
+                            new_hover_target = HoverTarget::Verbose;
+                        } else if contains(pref_row_rect(3), lx, ly) {
+                            new_hover_target = HoverTarget::AutoCapture;
+                        } else if contains(pref_row_rect(4), lx, ly) {
+                            new_hover_target = HoverTarget::Currency;
+                        } else if s.error.is_empty() && contains(UPDATE_PILL_RECT, lx, ly) {
+                            new_hover_target = HoverTarget::Update;
+                        } else if s.error.is_empty() && contains(QUIT_BTN_RECT, lx, ly) {
+                            new_hover_target = HoverTarget::Quit;
+                        }
+                    } else if s.screen == Screen::Style {
+                        if contains(RESET_STYLE_RECT, lx, ly) {
+                            new_hover_target = HoverTarget::ResetStyle;
+                        }
+                    } else if s.screen == Screen::Models {
+                        if contains(ADD_BTN_MODELS, lx, ly) {
+                            new_hover_target = HoverTarget::AddModel;
+                        } else if (SETTINGS_PAD..=SETTINGS_PAD + SETTINGS_CONTENT_W).contains(&lx) {
+                            for slot in 0..s.visible().len() {
+                                let ry = model_row_y(slot);
+                                if (ly - ry).abs() <= MODEL_ROW_HEIGHT * 0.5 {
+                                    new_hover_target = if (290.0..=324.0).contains(&lx) {
+                                        HoverTarget::ModelEdit(slot)
+                                    } else {
+                                        HoverTarget::CostRow(slot)
+                                    };
+                                    break;
+                                }
                             }
+                        }
+                    } else if s.screen == Screen::Costs {
+                        if contains(ADD_BTN_COSTS, lx, ly) {
+                            new_hover_target = HoverTarget::AddModel;
+                        } else if (SETTINGS_PAD..=SETTINGS_PAD + SETTINGS_CONTENT_W).contains(&lx) {
+                            for slot in 0..s.visible().len() {
+                                let ry = cost_row_y(slot);
+                                if (ly - ry).abs() <= COST_ROW_HEIGHT * 0.5 {
+                                    new_hover_target = HoverTarget::CostRow(slot);
+                                    break;
+                                }
+                            }
+                        }
+                    } else if let Screen::Edit(index) = s.screen {
+                        let safe_index = index.filter(|&i| i < s.db.models().len());
+                        let layout = edit_layout(
+                            safe_index.is_none(),
+                            s.db.settings.source == Source::Manual,
+                        );
+                        if let Some(rm) = layout.remove_rect
+                            && contains(rm, lx, ly)
+                        {
+                            new_hover_target = HoverTarget::Remove;
                         }
                     }
                 }
@@ -675,6 +932,15 @@ impl Rail {
             // `display: true` repaints atomically with the frame change so content never jumps.
             window.setFrame_display(bounds, true);
         }
+        let state = self.ivars().state.borrow();
+        let anim = self.ivars().anim.borrow();
+        let size = self.bounds().size;
+        if let Some(glass) = self.ivars().glass.get() {
+            glass.sync(&window, &state, &anim, size);
+        }
+        if let Some(orb) = self.ivars().orb.get() {
+            orb.sync(size, &state, &anim);
+        }
     }
 
     fn sync_anim_and_paint(&self) {
@@ -694,8 +960,15 @@ impl Rail {
         if fields.is_empty() {
             return;
         }
+        let s = self.ivars().state.borrow();
+        let has_name = match s.screen {
+            Screen::Edit(i) => i.filter(|&idx| idx < s.db.models().len()).is_none(),
+            _ => false,
+        };
+        let layout = edit_layout(has_name, s.db.settings.source == Source::Manual);
+        drop(s);
         let bounds = self.bounds();
-        let ox = bounds.size.width - 360.0;
+        let ox = bounds.size.width - anim::SETTINGS_WIDTH;
         let oy = bounds.size.height * 0.5 - anim::SETTINGS_ORIGIN;
         let a = self.ivars().anim.borrow();
         let swap = a.settings_swap.value.clamp(0.0, 1.0);
@@ -705,17 +978,17 @@ impl Rail {
             1.0
         };
         let dx = if a.settings_prev.is_some() {
-            a.settings_slide_dir * 10.0 * (1.0 - edit_in)
+            a.settings_slide_dir * 8.0 * (1.0 - edit_in)
         } else {
             0.0
         };
         let alpha = (a.effective_settings_alpha() * edit_in).clamp(0.0, 1.0);
-        for (i, field) in fields.iter().enumerate() {
+        for (field, well) in fields.iter().zip(layout.fields) {
             field.setFrame(rect(
-                ox + 169.0 + dx,
-                oy + 76.0 + 30.0 * i as f64,
-                164.0,
-                21.0,
+                ox + well.origin.x + 8.0 + dx,
+                oy + well.origin.y + 3.0,
+                well.size.width - 16.0,
+                19.0,
             ));
             field.setAlphaValue(alpha);
         }
@@ -724,9 +997,7 @@ impl Rail {
     fn show_currency_menu(&self, current: Currency) {
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
-        if let Some(dark) = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }) {
-            menu.setAppearance(Some(&dark));
-        }
+        menu.setAppearance(Some(&self.effectiveAppearance()));
         let mut selected: Option<Retained<NSMenuItem>> = None;
         for (i, &cur) in Currency::ALL.iter().enumerate() {
             let item = unsafe {
@@ -746,11 +1017,11 @@ impl Rail {
             menu.addItem(&item);
         }
         let bounds = self.bounds();
-        let ox = bounds.size.width - 360.0;
+        let ox = bounds.size.width - anim::SETTINGS_WIDTH;
         let oy = bounds.size.height * 0.5 - anim::SETTINGS_ORIGIN;
         menu.popUpMenuPositioningItem_atLocation_inView(
             selected.as_deref(),
-            NSPoint::new(ox + 18.0, oy + 365.0),
+            NSPoint::new(ox + 266.0, oy + 412.0),
             Some(self),
         );
     }
@@ -851,6 +1122,29 @@ impl Rail {
         *slot = fsevents::AgentWatcher::start(dirs);
     }
 
+    fn refresh_on_click(&self) {
+        let data = self.ivars();
+        // Opening the dot may already have started a local scan. Keep the
+        // explicit provider refresh independent of that five-second throttle.
+        if data
+            .last_click_refresh
+            .get()
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+        {
+            return;
+        }
+        data.last_click_refresh.set(Some(Instant::now()));
+        data.anim.borrow_mut().refresh_turn.target += 1.0;
+        self.reload(false);
+        if data.state.borrow().db.settings.source != Source::Live {
+            return;
+        }
+        self.sync_watcher();
+        data.last_capture.set(None);
+        self.trigger_capture_sync();
+        std::thread::spawn(request_companion_refresh);
+    }
+
     fn trigger_capture_sync(&self) {
         let enabled = self.ivars().state.borrow().db.settings.auto_capture;
         if !enabled {
@@ -881,10 +1175,21 @@ impl Rail {
         });
     }
 
+    fn usage_modified() -> [Option<std::time::SystemTime>; 2] {
+        let dir = directory();
+        ["usage.json", "account-usage.json"].map(|name| {
+            std::fs::metadata(dir.join(name))
+                .and_then(|m| m.modified())
+                .ok()
+        })
+    }
+
     fn reload(&self, close: bool) {
         let mut s = self.ivars().state.borrow_mut();
+        let modified = Self::usage_modified();
         match storage::read(&directory()) {
             Ok(db) => {
+                self.ivars().last_write.set(modified);
                 let mut fresh = State::load(db, today());
                 if !close {
                     fresh.screen = s.screen;
@@ -908,10 +1213,14 @@ impl Rail {
         for field in fields.drain(..) {
             field.removeFromSuperview()
         }
-        let values = {
+        let (values, layout) = {
             let s = data.state.borrow();
             if let Screen::Edit(i) = s.screen {
-                s.editor(i)
+                let safe = i.filter(|&idx| idx < s.db.models().len());
+                (
+                    s.editor(safe),
+                    edit_layout(safe.is_none(), s.db.settings.source == Source::Manual),
+                )
             } else {
                 if win.isKeyWindow() {
                     win.orderOut(None);
@@ -921,20 +1230,28 @@ impl Rail {
             }
         };
         let bounds = self.bounds();
-        let ox = bounds.size.width - 360.0;
+        let ox = bounds.size.width - anim::SETTINGS_WIDTH;
         let oy = bounds.size.height * 0.5 - anim::SETTINGS_ORIGIN;
-        for (i, (_, value)) in values.iter().enumerate() {
+        for ((_, value), well) in values.iter().zip(layout.fields) {
             let f = NSTextField::initWithFrame(
                 NSTextField::alloc(self.mtm()),
-                rect(ox + 169.0, oy + 76.0 + 30.0 * i as f64, 164.0, 21.0),
+                rect(
+                    ox + well.origin.x + 8.0,
+                    oy + well.origin.y + 3.0,
+                    well.size.width - 16.0,
+                    19.0,
+                ),
             );
             f.setEditable(true);
             f.setSelectable(true);
             f.setBezeled(false);
             f.setBordered(false);
             f.setDrawsBackground(false);
-            f.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-            f.setTextColor(Some(&NSColor::whiteColor()));
+            f.setFocusRingType(NSFocusRingType::None);
+            f.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+                12.5, 0.0,
+            )));
+            f.setTextColor(Some(&NSColor::labelColor()));
             f.setUsesSingleLineMode(true);
             f.setStringValue(&NSString::from_str(value));
             f.setAlphaValue(0.0);
@@ -950,6 +1267,26 @@ impl Rail {
         if let Some(first) = data.fields.borrow().first() {
             win.makeFirstResponder(Some(first));
         }
+    }
+
+    fn adjust_slider(&self, x: f64, slider: Slider) {
+        let mut s = self.ivars().state.borrow_mut();
+        if s.screen != Screen::Style || !s.db.settings.appearance.glass {
+            return;
+        }
+        let style = &mut s.db.settings.appearance;
+        let value = match slider {
+            Slider::Transparency => &mut style.transparency,
+            Slider::Blur => &mut style.blur,
+        };
+        let new = slider.value_at(x, self.bounds().size.width);
+        if new == *value {
+            return;
+        }
+        *value = new;
+        drop(s);
+        self.sync_window_frame(false);
+        self.setNeedsDisplay(true);
     }
 
     fn action(&self, a: Action) {
@@ -969,13 +1306,22 @@ impl Rail {
             s.confirm = false
         }
         match a {
+            Action::Refresh => s.screen = Screen::Rail,
             Action::Pin(i) => s.pin = if s.pin == Some(i) { None } else { Some(i) },
             Action::Page(dir) => s.change_page(dir),
             Action::Sidebar => s.screen = Screen::Sidebar,
+            Action::Style => s.screen = Screen::Style,
+            Action::Slide(_) => return,
+            Action::ResetStyle => s.db.settings.appearance = Default::default(),
             Action::Models => s.screen = Screen::Models,
             Action::Costs => s.screen = Screen::Costs,
-            Action::Detail => s.detail = !s.detail,
-            Action::Edit(i) => s.screen = Screen::Edit(i),
+            Action::SetDetail(detail) => s.detail = detail,
+            Action::Edit(i) => {
+                if matches!(before, Screen::Models | Screen::Costs) {
+                    s.edit_return = Some(before);
+                }
+                s.screen = Screen::Edit(i);
+            }
             Action::Currency => {
                 let current = s.db.settings.currency();
                 drop(s);
@@ -1025,6 +1371,8 @@ impl Rail {
                         prefs.source = [Source::Live, Source::Manual][index];
                         s.costs_page = 0;
                     }
+                    3 => prefs.appearance.glass = index == 0,
+                    4 => prefs.appearance.tint = [Tint::System, Tint::Light, Tint::Dark][index],
                     _ => prefs.period = [Period::Today, Period::Week, Period::Month][index],
                 }
             }
@@ -1037,7 +1385,7 @@ impl Rail {
                         }
                         s.costs_page = s.costs_page.min(s.costs_pages() - 1);
                         s.confirm = false;
-                        s.screen = Screen::Costs;
+                        s.screen = s.edit_return.unwrap_or(Screen::Costs);
                     } else {
                         s.confirm = true
                     }
@@ -1052,7 +1400,7 @@ impl Rail {
                         .map(|f| f.stringValue().to_string())
                         .collect();
                     match s.apply(i, &values) {
-                        Ok(()) => s.screen = Screen::Costs,
+                        Ok(()) => s.screen = s.edit_return.unwrap_or(Screen::Costs),
                         Err(e) => s.error = e,
                     }
                 } else {
@@ -1067,18 +1415,24 @@ impl Rail {
             }
             Action::Cancel => {
                 if matches!(before, Screen::Edit(_)) {
-                    s.screen = Screen::Costs
+                    s.screen = s.edit_return.unwrap_or(Screen::Costs)
                 } else {
                     close = true
                 }
             }
             Action::Quit => unreachable!(),
         }
-        let entered_settings =
-            matches!(before, Screen::Dot | Screen::Rail) && matches!(s.screen, Screen::Sidebar);
+        let entered_settings = matches!(before, Screen::Dot | Screen::Rail)
+            && matches!(
+                s.screen,
+                Screen::Sidebar | Screen::Models | Screen::Costs | Screen::Style
+            );
         let rebuild = before != s.screen
             && (matches!(before, Screen::Edit(_)) || matches!(s.screen, Screen::Edit(_)));
         drop(s);
+        if matches!(a, Action::Refresh | Action::Pin(_)) {
+            self.refresh_on_click();
+        }
         if close {
             self.reload(true);
             self.sync_watcher();
@@ -1129,7 +1483,7 @@ pub fn launch() {
         edit_menu(&app, mtm);
         let window: Retained<Panel> = unsafe {
             msg_send![Panel::alloc(mtm),
-            initWithContentRect:rect(0.,0.,19.,104.),
+            initWithContentRect:rect(0.,0.,anim::HANDLE_WIDTH,anim::HANDLE_CANVAS),
             styleMask:NSWindowStyleMask::NonactivatingPanel,
             backing:NSBackingStoreType::Buffered,
             defer:false]
@@ -1149,9 +1503,13 @@ pub fn launch() {
         );
         window.setAcceptsMouseMovedEvents(true);
         let rail = Rail::alloc(mtm).set_ivars(Data::default());
-        let rail: Retained<Rail> =
-            unsafe { msg_send![super(rail), initWithFrame:rect(0.,0.,19.,104.)] };
-        window.setContentView(Some(&rail));
+        let rail: Retained<Rail> = unsafe {
+            msg_send![super(rail), initWithFrame:rect(0.,0.,anim::HANDLE_WIDTH,anim::HANDLE_CANVAS)]
+        };
+        rail.ivars()
+            .glass
+            .get_or_init(|| glass::Glass::install(&window, &rail));
+        rail.ivars().orb.get_or_init(|| orb::Orb::attach(&rail));
         let opts = NSTrackingAreaOptions::ActiveAlways
             | NSTrackingAreaOptions::InVisibleRect
             | NSTrackingAreaOptions::MouseEnteredAndExited
@@ -1166,6 +1524,15 @@ pub fn launch() {
                 None,
             );
             rail.addTrackingArea(&area);
+            let check = NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(
+                30.0,
+                &rail,
+                sel!(checkUsage:),
+                None,
+                true,
+            );
+            check.setTolerance(3.0);
+            NSRunLoop::mainRunLoop().addTimer_forMode(&check, NSRunLoopCommonModes);
             NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object(
                 &rail,
                 sel!(refreshRail:),
@@ -1194,11 +1561,21 @@ pub fn launch() {
                 .notificationCenter()
                 .addObserver_selector_name_object(
                     &rail,
+                    sel!(motionChanged:),
+                    Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                    None,
+                );
+            NSWorkspace::sharedWorkspace()
+                .notificationCenter()
+                .addObserver_selector_name_object(
+                    &rail,
                     sel!(wakeOrDayChanged:),
                     Some(NSWorkspaceDidWakeNotification),
                     None,
                 );
         }
+        rail.ivars().anim.borrow_mut().reduce_motion =
+            NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
         rail.reload(true);
         rail.sync_watcher();
         rail.sync_anim_and_paint();

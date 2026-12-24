@@ -1,23 +1,52 @@
 //! Fluid AppKit vector rendering driven by the on-demand spring engine.
+mod trace;
 use super::*;
 use crate::{
-    anim::{Anim, CARD_GAP, CARD_WIDTH, rail_layout, rail_total_height, smoothstep},
+    anim::{Anim, CARD_WIDTH, rail_layout, rail_total_height, smoothstep},
     update::{UpdateState, Version},
 };
 use objc2::runtime::AnyObject;
-use std::{collections::HashMap, f64::consts::FRAC_PI_2};
+use std::collections::HashMap;
 
-const INK: u32 = 0x141519;
-const WHITE: u32 = 0xf8f8fa;
-const DIM: u32 = 0xb1b5bf;
-const MUTE: u32 = 0x989da9;
-const LINE: u32 = 0x303237;
-const MINT: u32 = 0x69e1c1;
-const AMBER: u32 = 0xffc456;
-const RED: u32 = 0xff6477;
-const PURPLE: u32 = 0xb9a0ff;
+/// Dark and light sRGB values. Resolve against the current drawing appearance
+/// so the native backdrop and the foreground change in the same AppKit pass.
+#[derive(Clone, Copy)]
+struct Color(u32, u32);
 
-pub fn color_a(c: u32, alpha: f64) -> Retained<NSColor> {
+fn is_light() -> bool {
+    appearance_is_light(&NSAppearance::currentDrawingAppearance())
+}
+
+pub(super) fn appearance_is_light(appearance: &NSAppearance) -> bool {
+    let name = appearance.name();
+    // AppKit exports immutable appearance name constants.
+    unsafe {
+        &*name == NSAppearanceNameAqua
+            || &*name == NSAppearanceNameAccessibilityHighContrastAqua
+            || &*name == NSAppearanceNameVibrantLight
+            || &*name == NSAppearanceNameAccessibilityHighContrastVibrantLight
+    }
+}
+
+const SURFACE: Color = Color(0x141519, 0xe5e9f0);
+const TEXT: Color = Color(0xf8f8fa, 0x151922);
+const DIM: Color = Color(0xb1b5bf, 0x414957);
+const MUTE: Color = Color(0x989da9, 0x505867);
+const LINE: Color = Color(0x303237, 0xced3dd);
+const MINT: Color = Color(0x69e1c1, 0x006c59);
+const AMBER: Color = Color(0xffc456, 0x995300);
+const RED: Color = Color(0xff6477, 0xb1193c);
+const PURPLE: Color = Color(0xb9a0ff, 0x6c41cb);
+const ACCENT: Color = Color(0x5282ff, 0x2256d6);
+const SLIDER_START: Color = Color(0x9a75ff, 0x5322ce);
+const SLIDER_END: Color = Color(0x46dcff, 0x0054b5);
+
+const W_REGULAR: f64 = 0.0;
+const W_MEDIUM: f64 = 0.23;
+const W_SEMIBOLD: f64 = 0.30;
+
+fn color_a(c: Color, alpha: f64) -> Retained<NSColor> {
+    let c = if is_light() { c.1 } else { c.0 };
     let channel = |n: u32| ((c >> n) & 255) as f64 / 255.0;
     NSColor::colorWithSRGBRed_green_blue_alpha(
         channel(16),
@@ -27,7 +56,11 @@ pub fn color_a(c: u32, alpha: f64) -> Retained<NSColor> {
     )
 }
 
-fn lerp_color(a: u32, b: u32, t: f64) -> u32 {
+fn lerp_color(a: Color, b: Color, t: f64) -> Color {
+    Color(mix_rgb(a.0, b.0, t), mix_rgb(a.1, b.1, t))
+}
+
+fn mix_rgb(a: u32, b: u32, t: f64) -> u32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |shift: u32| {
         let ca = ((a >> shift) & 255) as f64;
@@ -37,7 +70,7 @@ fn lerp_color(a: u32, b: u32, t: f64) -> u32 {
     (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 
-fn rounded_a(r: NSRect, radius: f64, c: u32, alpha: f64) {
+fn rounded_a(r: NSRect, radius: f64, c: Color, alpha: f64) {
     if alpha <= 0.004 || r.size.width <= 0.0 || r.size.height <= 0.0 {
         return;
     }
@@ -49,12 +82,206 @@ fn rounded_a(r: NSRect, radius: f64, c: u32, alpha: f64) {
     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, rad, rad).fill()
 }
 
-fn circle_a(x: f64, y: f64, r: f64, c: u32, alpha: f64) {
+fn rounded_stroke_a(r: NSRect, radius: f64, c: Color, alpha: f64, width: f64) {
+    if alpha <= 0.004 || r.size.width <= width || r.size.height <= width {
+        return;
+    }
+    let inset = width * 0.5;
+    let ir = rect(
+        r.origin.x + inset,
+        r.origin.y + inset,
+        r.size.width - width,
+        r.size.height - width,
+    );
+    let rad = (radius - inset)
+        .min(ir.size.width * 0.5)
+        .min(ir.size.height * 0.5)
+        .max(0.0);
+    let p = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(ir, rad, rad);
+    p.setLineWidth(width);
+    color_a(c, alpha).setStroke();
+    p.stroke();
+}
+
+/// Grouped translucent card surface for macOS-style Settings sections.
+fn card_a(r: NSRect, radius: f64, alpha: f64) {
+    if alpha <= 0.004 {
+        return;
+    }
+    let light = is_light();
+    rounded_a(
+        r,
+        radius,
+        Color(0xffffff, 0xffffff),
+        alpha * if light { 0.66 } else { 0.055 },
+    );
+    rounded_stroke_a(
+        r,
+        radius,
+        Color(0xffffff, 0x151922),
+        alpha * if light { 0.08 } else { 0.09 },
+        1.0,
+    );
+}
+
+fn inset_line_a(x: f64, y: f64, width: f64, alpha: f64) {
+    if alpha <= 0.004 {
+        return;
+    }
+    let light = is_light();
+    rounded_a(
+        rect(x, y, width, 1.0),
+        0.0,
+        Color(0xffffff, 0x151922),
+        alpha * if light { 0.08 } else { 0.075 },
+    );
+}
+
+fn row_hover_a(r: NSRect, radius: f64, hover: f64, alpha: f64) {
+    let a = alpha * hover.clamp(0.0, 1.0);
+    if a <= 0.004 {
+        return;
+    }
+    let light = is_light();
+    rounded_a(
+        r,
+        radius,
+        Color(0xffffff, 0x151922),
+        a * if light { 0.045 } else { 0.065 },
+    );
+}
+
+fn pill_btn_a(r: NSRect, radius: f64, hover: f64, alpha: f64) {
+    if alpha <= 0.004 {
+        return;
+    }
+    let h = hover.clamp(0.0, 1.0);
+    let light = is_light();
+    if light {
+        rounded_a(
+            r,
+            radius,
+            Color(0xffffff, 0xffffff),
+            alpha * (0.64 + 0.28 * h),
+        );
+        rounded_stroke_a(
+            r,
+            radius,
+            Color(0x151922, 0x151922),
+            alpha * (0.10 + 0.08 * h),
+            1.0,
+        );
+    } else {
+        rounded_a(
+            r,
+            radius,
+            Color(0xffffff, 0xffffff),
+            alpha * (0.075 + 0.075 * h),
+        );
+        rounded_stroke_a(
+            r,
+            radius,
+            Color(0xffffff, 0xffffff),
+            alpha * (0.11 + 0.09 * h),
+            1.0,
+        );
+    }
+}
+
+fn gradient_pill_a(r: NSRect, radius: f64, start: Color, end: Color, alpha: f64) {
+    if alpha <= 0.004 || r.size.width <= 0.5 || r.size.height <= 0.5 {
+        return;
+    }
+    let rad = radius
+        .min(r.size.width * 0.5)
+        .min(r.size.height * 0.5)
+        .max(0.0);
+    NSGraphicsContext::saveGraphicsState_class();
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, rad, rad).addClip();
+    let steps = (r.size.width / 8.0).ceil().clamp(4.0, 32.0) as usize;
+    let step_w = r.size.width / steps as f64;
+    for i in 0..steps {
+        let t = (i as f64 + 0.5) / steps as f64;
+        color_a(lerp_color(start, end, t), alpha).setFill();
+        NSBezierPath::fillRect(rect(
+            r.origin.x + i as f64 * step_w,
+            r.origin.y,
+            step_w + 0.75,
+            r.size.height,
+        ));
+    }
+    NSGraphicsContext::restoreGraphicsState_class();
+}
+
+fn circle_a(x: f64, y: f64, r: f64, c: Color, alpha: f64) {
     rounded_a(rect(x - r, y - r, r * 2.0, r * 2.0), r, c, alpha)
 }
 
 fn line_a(x: f64, y: f64, width: f64, alpha: f64) {
     rounded_a(rect(x, y, width, 1.0), 0.0, LINE, alpha)
+}
+
+fn measure_w(s: &str, size: f64, weight: f64) -> f64 {
+    unsafe {
+        let font = NSFont::systemFontOfSize_weight(size, weight);
+        let attrs =
+            NSDictionary::<NSString, AnyObject>::from_slices(&[NSFontAttributeName], &[&font]);
+        let label = NSMutableAttributedString::initWithString_attributes(
+            NSMutableAttributedString::alloc(),
+            &NSString::from_str(s),
+            Some(&attrs),
+        );
+        label.size().width
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn text_w(
+    s: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    weight: f64,
+    c: Color,
+    alpha: f64,
+    align: f64,
+    width: f64,
+    tabular: bool,
+) {
+    if alpha <= 0.004 || width <= 0.0 {
+        return;
+    }
+    let fg = color_a(c, alpha);
+    unsafe {
+        let font = if tabular {
+            NSFont::monospacedDigitSystemFontOfSize_weight(size, weight)
+        } else {
+            NSFont::systemFontOfSize_weight(size, weight)
+        };
+        let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[NSFontAttributeName, NSForegroundColorAttributeName],
+            &[&font, &fg],
+        );
+        let layout = |text: &str| {
+            NSMutableAttributedString::initWithString_attributes(
+                NSMutableAttributedString::alloc(),
+                &NSString::from_str(text),
+                Some(&attrs),
+            )
+        };
+        let mut label = layout(s);
+        let mut measured = label.size();
+        let mut end = s.len();
+        while measured.width > width && end > 0 {
+            end = s[..end].char_indices().next_back().unwrap().0;
+            label = layout(&format!("{}…", &s[..end]));
+            measured = label.size();
+        }
+        label.drawAtPoint(NSPoint::new(
+            x - measured.width * align,
+            y - measured.height / 2.0,
+        ));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -63,7 +290,7 @@ fn text_a(
     x: f64,
     y: f64,
     size: f64,
-    c: u32,
+    c: Color,
     alpha: f64,
     align: f64,
     width: f64,
@@ -77,115 +304,82 @@ fn text_a(
     unsafe {
         let attributes = |pt: f64| {
             let font = if numeric {
-                NSFont::monospacedDigitSystemFontOfSize_weight(pt, 0.12)
+                // Rounded, tabular numerals keep the counter steady during refresh.
+                // Give compact currency and token strings a little more weight.
+                let weight = -0.18 - 0.41 * smoothstep(9., 20., pt);
+                let base = NSFont::monospacedDigitSystemFontOfSize_weight(pt, weight);
+                base.fontDescriptor()
+                    .fontDescriptorWithDesign(NSFontDescriptorSystemDesignRounded)
+                    .and_then(|d| NSFont::fontWithDescriptor_size(&d, pt))
+                    .unwrap_or(base)
             } else {
-                NSFont::systemFontOfSize_weight(pt, if pt >= 14.0 { 0.12 } else { 0.0 })
+                NSFont::systemFontOfSize_weight(pt, if pt >= 13.0 { -0.15 } else { 0.0 })
             };
             NSDictionary::<NSString, AnyObject>::from_slices(
                 &[NSFontAttributeName, NSForegroundColorAttributeName],
                 &[&font, &fg],
             )
         };
-        let mut attrs = attributes(size);
-        let mut label = NSString::from_str(s);
-        let mut measured = label.sizeWithAttributes(Some(&attrs));
-        // Keep complete numbers and units even with a wide currency symbol.
+        // Shape the percent sign with the number so it shares its baseline
+        // and participates in width fitting, including "<0.1%" and ">99.9%".
+        let layout = |text: &str, pt: f64| {
+            let label = NSMutableAttributedString::initWithString_attributes(
+                NSMutableAttributedString::alloc(),
+                &NSString::from_str(text),
+                Some(&attributes(pt)),
+            );
+            if numeric && text.ends_with('%') {
+                let unit = pt.min((pt * 0.65).max(10.));
+                label.setAttributes_range(
+                    Some(&attributes(unit)),
+                    NSRange::new(label.length() - 1, 1),
+                );
+            }
+            label
+        };
         let mut pt = size;
+        let mut label = layout(s, pt);
+        let mut measured = label.size();
         while numeric && measured.width > width && pt > 8.0 {
             pt = (pt * width / measured.width).min(pt - 0.5).max(8.0);
-            attrs = attributes(pt);
-            measured = label.sizeWithAttributes(Some(&attrs));
+            label = layout(s, pt);
+            measured = label.size();
         }
-        if measured.width > width {
-            let mut end = s.len();
-            while measured.width > width && end > 0 {
-                end = s[..end].char_indices().next_back().unwrap().0;
-                label = NSString::from_str(&format!("{}…", &s[..end]));
-                measured = label.sizeWithAttributes(Some(&attrs));
-            }
+        let mut end = s.len();
+        while measured.width > width && end > 0 {
+            end = s[..end].char_indices().next_back().unwrap().0;
+            label = layout(&format!("{}…", &s[..end]), pt);
+            measured = label.size();
         }
-        label.drawAtPoint_withAttributes(
-            NSPoint::new(x - measured.width * align, y - measured.height / 2.0),
-            Some(&attrs),
-        );
+        label.drawAtPoint(NSPoint::new(
+            x - measured.width * align,
+            y - measured.height / 2.0,
+        ));
     }
 }
 
-fn left_a(s: &str, x: f64, y: f64, size: f64, c: u32, alpha: f64, w: f64) {
+fn left_a(s: &str, x: f64, y: f64, size: f64, c: Color, alpha: f64, w: f64) {
     text_a(s, x, y, size, c, alpha, 0.0, w, false);
 }
-fn mid_a(s: &str, x: f64, y: f64, size: f64, c: u32, alpha: f64, w: f64) {
+fn mid_a(s: &str, x: f64, y: f64, size: f64, c: Color, alpha: f64, w: f64) {
     text_a(s, x, y, size, c, alpha, 0.5, w, false);
 }
-fn right_a(s: &str, x: f64, y: f64, size: f64, c: u32, alpha: f64, w: f64) {
+fn right_a(s: &str, x: f64, y: f64, size: f64, c: Color, alpha: f64, w: f64) {
     text_a(s, x, y, size, c, alpha, 1.0, w, false);
 }
 
-/// Smooth rounded left corners + C1-continuous concave shoulders joining the right edge.
-/// Safe at every intermediate width/height during morphing (zero self-intersection).
-fn shell_tab_path(x: f64, y: f64, w: f64, h: f64, r: f64, lip: f64) -> Retained<NSBezierPath> {
-    let w = w.max(2.0);
-    let h = h.max(2.0);
-    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
-    let lip_y = lip.max(0.0);
-    let lip_x = lip_y.min((w - r).max(0.0));
-    let p = NSBezierPath::bezierPath();
-    let pt = NSPoint::new;
-    let a = x + w;
-    let b = y + h;
-    let k = 0.55228475;
-
-    if lip_y > 0.05 && lip_x > 0.05 {
-        p.moveToPoint(pt(a, y - lip_y));
-        p.curveToPoint_controlPoint1_controlPoint2(
-            pt(a - lip_x, y),
-            pt(a, y - lip_y + k * lip_y),
-            pt(a - lip_x + k * lip_x, y),
-        );
-    } else {
-        p.moveToPoint(pt(a, y));
-    }
-
-    p.lineToPoint(pt(x + r, y));
-    p.curveToPoint_controlPoint1_controlPoint2(
-        pt(x, y + r),
-        pt(x + r - k * r, y),
-        pt(x, y + r - k * r),
-    );
-    p.lineToPoint(pt(x, b - r));
-    p.curveToPoint_controlPoint1_controlPoint2(
-        pt(x + r, b),
-        pt(x, b - r + k * r),
-        pt(x + r - k * r, b),
-    );
-
-    if lip_y > 0.05 && lip_x > 0.05 {
-        p.lineToPoint(pt(a - lip_x, b));
-        p.curveToPoint_controlPoint1_controlPoint2(
-            pt(a, b + lip_y),
-            pt(a - lip_x + k * lip_x, b),
-            pt(a, b + lip_y - k * lip_y),
-        );
-    } else {
-        p.lineToPoint(pt(a, b));
-    }
-
-    p.closePath();
-    p
-}
-
-fn panel(path: &NSBezierPath, color: u32, alpha: f64) {
-    color_a(color, alpha).setFill();
+fn panel(path: &NSBezierPath, opacity: f64) {
+    color_a(SURFACE, opacity).setFill();
     path.fill();
     NSGraphicsContext::saveGraphicsState_class();
     path.addClip();
-    color_a(WHITE, alpha * 0.13).setStroke();
+    color_a(TEXT, 0.13 + (1.0 - opacity) * 0.14).setStroke();
     path.setLineWidth(1.5);
     path.stroke();
     NSGraphicsContext::restoreGraphicsState_class();
 }
 
-fn provider(name: &str) -> (&'static str, u32) {
+fn provider(name: &str) -> (&'static str, Color) {
     let n = name.to_lowercase();
     for (terms, id, c) in [
         (
@@ -193,23 +387,27 @@ fn provider(name: &str) -> (&'static str, u32) {
             "openai",
             PURPLE,
         ),
-        (&["claude", "anthropic"], "claude", 0xff9d7a),
-        (&["gemini", "gemma"], "gemini", 0x81b3ff),
-        (&["devin"], "devin", 0x72dcff),
-        (&["deepseek"], "deepseek", 0x598cff),
-        (&["kimi", "moonshot"], "kimi", 0xffae54),
+        (
+            &["claude", "anthropic"],
+            "claude",
+            Color(0xff9d7a, 0xbd502c),
+        ),
+        (&["gemini", "gemma"], "gemini", Color(0x81b3ff, 0x205fc8)),
+        (&["devin"], "devin", Color(0x72dcff, 0x007999)),
+        (&["deepseek"], "deepseek", Color(0x598cff, 0x215abd)),
+        (&["kimi", "moonshot"], "kimi", Color(0xffae54, 0x9d5100)),
         (&["decider", "perplexity", "sonar"], "perplexity", MINT),
         (
             &["ollama", "llama", "lmstudio", "vllm", "mlx", "local"],
             "ollama",
-            0xb8ed76,
+            Color(0xb8ed76, 0x45751c),
         ),
-        (&["grok", "xai"], "grok", 0xe6e8ee),
-        (&["qwen"], "", 0x7c6cff),
-        (&["mistral", "codestral"], "", 0xff8a3d),
-        (&["antigravity"], "antigravity", 0x81b3ff),
-        (&["cursor"], "cursor", 0x6ee7ff),
-        (&["windsurf"], "", 0x6ee7ff),
+        (&["grok", "xai"], "grok", Color(0xe6e8ee, 0x444a56)),
+        (&["qwen"], "", Color(0x7c6cff, 0x5946c6)),
+        (&["mistral", "codestral"], "", Color(0xff8a3d, 0xbb4d07)),
+        (&["antigravity"], "antigravity", Color(0x81b3ff, 0x205fc8)),
+        (&["cursor"], "cursor", Color(0x6ee7ff, 0x006e88)),
+        (&["windsurf"], "", Color(0x6ee7ff, 0x006e88)),
     ] {
         if terms.iter().any(|t| n.contains(t)) {
             return (id, c);
@@ -235,7 +433,7 @@ macro_rules! asset {
 }
 
 #[derive(Default)]
-pub struct Icons(HashMap<&'static str, Retained<NSImage>>);
+pub struct Icons(HashMap<(&'static str, bool), Retained<NSImage>>);
 
 impl Icons {
     fn draw(&mut self, name: &str, x: f64, y: f64, d: f64, alpha: f64) {
@@ -257,13 +455,21 @@ impl Icons {
             "perplexity" => asset!("perplexity"),
             _ => &[][..],
         };
-        if !bytes.is_empty()
-            && !self.0.contains_key(id)
-            && let Some(img) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
-        {
-            self.0.insert(id, img);
+        // Only tint the monochrome templates. Keep the multicolor agent
+        // mark identical in both modes.
+        let key = (id, is_light() && id != "antigravity");
+        if !bytes.is_empty() && !self.0.contains_key(&key) {
+            let data = if key.1 {
+                let svg = String::from_utf8_lossy(bytes).replace("#ffffff", "#151922");
+                NSData::with_bytes(svg.as_bytes())
+            } else {
+                NSData::with_bytes(bytes)
+            };
+            if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
+                self.0.insert(key, img);
+            }
         }
-        if let Some(img) = self.0.get(id) {
+        if let Some(img) = self.0.get(&key) {
             unsafe {
                 img.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
                     rect(x - d / 2.0, y - d / 2.0, d, d),
@@ -288,39 +494,86 @@ impl Icons {
     }
 }
 
-fn ring(x: f64, y: f64, f: f64, c: u32, alpha: f64, hover: f64, minimal: bool) {
-    if alpha <= 0.004 {
-        return;
-    }
-    let rad = if minimal { 18.5 } else { 15.0 + hover * 0.5 };
-    let track =
-        NSBezierPath::bezierPathWithOvalInRect(rect(x - rad, y - rad, rad * 2.0, rad * 2.0));
-    track.setLineWidth(if minimal { 2.5 } else { 2.0 });
-    if minimal {
-        color_a(c, alpha * (0.055 + 0.035 * hover)).setFill();
-        track.fill();
-    }
-    let track_col = lerp_color(0x35373e, 0x474951, hover);
-    color_a(track_col, alpha).setStroke();
-    track.stroke();
-    let frac = f.clamp(0.0, 1.0);
-    if frac > 0.001 {
-        let arc = NSBezierPath::bezierPath();
-        arc.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise(
-            NSPoint::new(x, y),
-            rad,
-            -90.0,
-            -90.0 + 360.0 * frac,
-            false,
-        );
-        arc.setLineCapStyle(NSLineCapStyle::Round);
-        arc.setLineWidth(if minimal { 2.75 } else { 2.25 + hover * 0.25 });
-        color_a(c, alpha).setStroke();
-        arc.stroke();
+// Share the three unfolding strands with the progress arcs and activity bars.
+const ORB_HUES: [Color; 3] = [
+    Color(0xff528e, 0xae106a),
+    Color(0xb58aff, 0x5322ce),
+    Color(0x48f4ff, 0x0054b5),
+];
+
+const GUIDE: Color = Color(TEXT.0, 0x607391);
+
+fn meter_color(t: f64) -> Color {
+    let [pink, violet, blue] = ORB_HUES;
+    if t < 0.5 {
+        lerp_color(pink, violet, t * 2.)
+    } else {
+        lerp_color(violet, blue, t * 2. - 1.)
     }
 }
 
-fn pin(x: f64, y: f64, active_t: f64, c: u32, alpha: f64) {
+// The popover material already tints the backdrop. Add local contrast
+// only when the desktop could overwhelm the fine dots and the glyph.
+fn dial_backing(opacity: f64, blur: u8) -> f64 {
+    let exposure = (1. - opacity) * (1. - 0.6 * f64::from(blur.min(100)) / 100.);
+    if exposure <= 0.29 {
+        0.
+    } else {
+        1. - 0.29 / exposure
+    }
+}
+
+fn ring(x: f64, y: f64, f: Option<f64>, alpha: f64, hover: f64, minimal: bool, backing: f64) {
+    if alpha <= 0.004 {
+        return;
+    }
+    let (rad, count) = if minimal { (18.5, 28) } else { (15., 24) };
+    let light = is_light();
+    let backing = if light {
+        0.48 + 0.52 * backing
+    } else {
+        backing
+    };
+    circle_a(x, y, rad + 3.5, Color(SURFACE.0, 0xffffff), alpha * backing);
+    // A bare icon has no quota. An empty dotted track means a known 0%.
+    let Some(f) = f else {
+        return;
+    };
+    let guide_alpha = if light { 0.51 } else { 0.48 } + 0.08 * hover;
+    let progress = f.clamp(0., 1.) * count as f64;
+    let guide = NSBezierPath::bezierPath();
+    // Span the filled arc, with a minimum of two intervals so that the
+    // first fractional dot stays stable while the ring grows.
+    let span = (progress - 1.).max(2.);
+    for i in 0..count {
+        let angle = std::f64::consts::TAU * i as f64 / count as f64;
+        let (sin, cos) = angle.sin_cos();
+        let (cx, cy) = (x + sin * rad, y - cos * rad);
+        let amount = (progress - i as f64).clamp(0., 1.);
+        let t = (i as f64 / span).min(1.);
+        let r = 0.80 + (0.45 + 0.32 * t) * amount + hover * 0.10;
+        if amount == 0. {
+            guide.appendBezierPathWithOvalInRect(rect(cx - r, cy - r, 2. * r, 2. * r));
+        } else {
+            let accent = meter_color(t);
+            circle_a(
+                cx,
+                cy,
+                r,
+                if amount == 1. {
+                    accent
+                } else {
+                    lerp_color(GUIDE, accent, amount)
+                },
+                alpha * (guide_alpha + (1. - guide_alpha) * amount),
+            );
+        }
+    }
+    color_a(GUIDE, alpha * guide_alpha).setFill();
+    guide.fill();
+}
+
+fn pin(x: f64, y: f64, active_t: f64, c: Color, alpha: f64) {
     if alpha <= 0.004 {
         return;
     }
@@ -352,13 +605,46 @@ fn pin(x: f64, y: f64, active_t: f64, c: u32, alpha: f64) {
     p.stroke();
 }
 
+fn refresh_icon(x: f64, y: f64, alpha: f64, hover: f64, turn: f64) {
+    circle_a(x, y, 15.0, TEXT, alpha * 0.08 * hover);
+    let (sin, cos) = (turn * std::f64::consts::TAU).sin_cos();
+    let point = |dx: f64, dy: f64| NSPoint::new(x + dx * cos - dy * sin, y + dx * sin + dy * cos);
+    let path = NSBezierPath::bezierPath();
+    // One clockwise arc, ending in a short arrow at the upper right.
+    path.moveToPoint(point(6.8, 1.5));
+    path.curveToPoint_controlPoint1_controlPoint2(
+        point(-7.0, 0.0),
+        point(5.0, 9.6),
+        point(-7.0, 8.5),
+    );
+    path.curveToPoint_controlPoint1_controlPoint2(
+        point(5.1, -4.8),
+        point(-7.0, -6.5),
+        point(0.6, -9.3),
+    );
+    path.lineToPoint(point(7.0, -2.9));
+    path.lineToPoint(point(7.0, -7.4));
+    path.moveToPoint(point(7.0, -2.9));
+    path.lineToPoint(point(2.5, -2.9));
+    path.setLineCapStyle(NSLineCapStyle::Round);
+    path.setLineJoinStyle(NSLineJoinStyle::Round);
+    path.setLineWidth(1.0);
+    let tint = if turn.fract() > 0.0 {
+        MINT
+    } else {
+        lerp_color(Color(0xd1d3d8, 0x333a44), TEXT, hover)
+    };
+    color_a(tint, alpha).setStroke();
+    path.stroke();
+}
+
 fn gear(x: f64, y: f64, vis: f64, hover: f64) {
     let alpha = vis.clamp(0.0, 1.0);
     if alpha <= 0.004 {
         return;
     }
     let scale = 0.83;
-    circle_a(x, y, 15.0, WHITE, alpha * (0.055 + 0.065 * hover));
+    circle_a(x, y, 15.0, TEXT, alpha * 0.08 * hover);
     let angle_offset = hover * 0.22;
     let p = NSBezierPath::bezierPath();
     for i in 0..32 {
@@ -374,32 +660,167 @@ fn gear(x: f64, y: f64, vis: f64, hover: f64) {
     p.closePath();
     let hole = 3.0 * scale;
     p.appendBezierPathWithOvalInRect(rect(x - hole, y - hole, hole * 2.0, hole * 2.0));
-    let fg = lerp_color(0xdcdde2, WHITE, hover);
+    let fg = lerp_color(Color(0xd1d3d8, 0x333a44), TEXT, hover);
     color_a(fg, alpha).setStroke();
     p.setLineJoinStyle(NSLineJoinStyle::Round);
-    p.setLineWidth(1.7 * scale);
+    p.setLineWidth(1.1 * scale);
     p.stroke();
 }
 
-/// Vector disclosure chevron that smoothly rotates 90° between collapsed (`t=0`) and expanded (`t=1`).
-fn disclosure_chevron(x: f64, y: f64, t: f64, alpha: f64) {
+/// Crisp vector × glyph centered at `(x, y)`.
+fn close_glyph(x: f64, y: f64, c: Color, alpha: f64) {
     if alpha <= 0.004 {
         return;
     }
-    let ang = t.clamp(0.0, 1.0) * FRAC_PI_2;
-    let (sa, ca) = ang.sin_cos();
-    let rot = |dx: f64, dy: f64| NSPoint::new(x + dx * ca - dy * sa, y + dx * sa + dy * ca);
     let p = NSBezierPath::bezierPath();
-    p.moveToPoint(rot(-2.5, -4.0));
-    p.lineToPoint(rot(3.5, 0.0));
-    p.lineToPoint(rot(-2.5, 4.0));
-    p.closePath();
-    color_a(WHITE, alpha).setFill();
-    p.fill();
+    let d = 3.9;
+    p.moveToPoint(NSPoint::new(x - d, y - d));
+    p.lineToPoint(NSPoint::new(x + d, y + d));
+    p.moveToPoint(NSPoint::new(x + d, y - d));
+    p.lineToPoint(NSPoint::new(x - d, y + d));
+    p.setLineCapStyle(NSLineCapStyle::Round);
+    p.setLineWidth(1.45);
+    color_a(c, alpha).setStroke();
+    p.stroke();
+}
+
+/// Crisp vector left (`dir = -1`) or right (`dir = 1`) chevron.
+fn chevron_glyph(x: f64, y: f64, dir: f64, size: f64, c: Color, alpha: f64) {
+    if alpha <= 0.004 {
+        return;
+    }
+    let p = NSBezierPath::bezierPath();
+    p.moveToPoint(NSPoint::new(x - dir * size * 0.45, y - size));
+    p.lineToPoint(NSPoint::new(x + dir * size * 0.55, y));
+    p.lineToPoint(NSPoint::new(x - dir * size * 0.45, y + size));
+    p.setLineCapStyle(NSLineCapStyle::Round);
+    p.setLineJoinStyle(NSLineJoinStyle::Round);
+    p.setLineWidth(1.45);
+    color_a(c, alpha).setStroke();
+    p.stroke();
+}
+
+fn down_chevron_glyph(x: f64, y: f64, c: Color, alpha: f64) {
+    if alpha <= 0.004 {
+        return;
+    }
+    let p = NSBezierPath::bezierPath();
+    p.moveToPoint(NSPoint::new(x - 3.2, y - 1.4));
+    p.lineToPoint(NSPoint::new(x, y + 1.9));
+    p.lineToPoint(NSPoint::new(x + 3.2, y - 1.4));
+    p.setLineCapStyle(NSLineCapStyle::Round);
+    p.setLineJoinStyle(NSLineJoinStyle::Round);
+    p.setLineWidth(1.35);
+    color_a(c, alpha).setStroke();
+    p.stroke();
+}
+
+fn plus_glyph(x: f64, y: f64, c: Color, alpha: f64) {
+    if alpha <= 0.004 {
+        return;
+    }
+    let p = NSBezierPath::bezierPath();
+    let d = 3.7;
+    p.moveToPoint(NSPoint::new(x - d, y));
+    p.lineToPoint(NSPoint::new(x + d, y));
+    p.moveToPoint(NSPoint::new(x, y - d));
+    p.lineToPoint(NSPoint::new(x, y + d));
+    p.setLineCapStyle(NSLineCapStyle::Round);
+    p.setLineWidth(1.45);
+    color_a(c, alpha).setStroke();
+    p.stroke();
+}
+
+/// Compact sliders glyph for quick model budget/rate editing.
+fn edit_glyph(x: f64, y: f64, c: Color, alpha: f64) {
+    if alpha <= 0.004 {
+        return;
+    }
+    let p = NSBezierPath::bezierPath();
+    p.moveToPoint(NSPoint::new(x - 4.8, y - 2.6));
+    p.lineToPoint(NSPoint::new(x + 4.8, y - 2.6));
+    p.moveToPoint(NSPoint::new(x - 4.8, y + 2.6));
+    p.lineToPoint(NSPoint::new(x + 4.8, y + 2.6));
+    p.setLineCapStyle(NSLineCapStyle::Round);
+    p.setLineWidth(1.25);
+    color_a(c, alpha).setStroke();
+    p.stroke();
+    circle_a(x + 1.8, y - 2.6, 1.85, c, alpha);
+    circle_a(x - 1.8, y + 2.6, 1.85, c, alpha);
+}
+
+/// Minimal 11px icons for the four Settings tabs (Rail, Models, Costs, Style).
+fn tab_icon(index: usize, x: f64, y: f64, c: Color, alpha: f64) {
+    if alpha <= 0.004 {
+        return;
+    }
+    match index {
+        0 => {
+            // Right-edge rail glyph
+            let outer = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                rect(x - 5.5, y - 5.0, 11.0, 10.0),
+                2.5,
+                2.5,
+            );
+            outer.setLineWidth(1.25);
+            color_a(c, alpha).setStroke();
+            outer.stroke();
+            let bar = NSBezierPath::bezierPath();
+            bar.moveToPoint(NSPoint::new(x + 1.6, y - 4.5));
+            bar.lineToPoint(NSPoint::new(x + 1.6, y + 4.5));
+            bar.setLineWidth(1.2);
+            bar.stroke();
+            circle_a(x + 3.5, y - 1.7, 0.75, c, alpha);
+            circle_a(x + 3.5, y + 1.5, 0.75, c, alpha);
+        }
+        1 => {
+            // 2×2 models grid
+            for (dx, dy) in [(-4.8, -4.8), (0.8, -4.8), (-4.8, 0.8), (0.8, 0.8)] {
+                rounded_stroke_a(rect(x + dx, y + dy, 4.4, 4.4), 1.3, c, alpha, 1.2);
+            }
+        }
+        2 => {
+            // 3 rising usage bars
+            for (dx, h) in [(-4.2, 4.6), (-1.1, 7.6), (2.0, 10.2)] {
+                rounded_a(rect(x + dx, y + 5.1 - h, 2.2, h), 1.0, c, alpha);
+            }
+        }
+        _ => {
+            // 4-point sparkle for Style / Glass
+            let p = NSBezierPath::bezierPath();
+            let r = 5.3;
+            let k = 1.45;
+            p.moveToPoint(NSPoint::new(x, y - r));
+            p.curveToPoint_controlPoint1_controlPoint2(
+                NSPoint::new(x + r, y),
+                NSPoint::new(x + 0.3, y - k),
+                NSPoint::new(x + k, y - 0.3),
+            );
+            p.curveToPoint_controlPoint1_controlPoint2(
+                NSPoint::new(x, y + r),
+                NSPoint::new(x + k, y + 0.3),
+                NSPoint::new(x + 0.3, y + k),
+            );
+            p.curveToPoint_controlPoint1_controlPoint2(
+                NSPoint::new(x - r, y),
+                NSPoint::new(x - 0.3, y + k),
+                NSPoint::new(x - k, y + 0.3),
+            );
+            p.curveToPoint_controlPoint1_controlPoint2(
+                NSPoint::new(x, y - r),
+                NSPoint::new(x - k, y - 0.3),
+                NSPoint::new(x - 0.3, y - k),
+            );
+            p.closePath();
+            color_a(c, alpha).setFill();
+            p.fill();
+            circle_a(x + 4.4, y - 4.0, 1.15, c, alpha * 0.85);
+        }
+    }
 }
 
 /// Tiny 7-bar hairline sparkline showing the last 7 days' relative activity.
-fn sparkline_bars(x: f64, y_bottom: f64, bars: [f64; 7], c: u32, alpha: f64) {
+fn sparkline_bars(x: f64, y_bottom: f64, bars: [f64; 7], alpha: f64) {
     if alpha <= 0.004 || bars.iter().all(|&v| v <= 0.0) {
         return;
     }
@@ -407,22 +828,44 @@ fn sparkline_bars(x: f64, y_bottom: f64, bars: [f64; 7], c: u32, alpha: f64) {
     for (i, v) in bars.iter().enumerate() {
         let h = (2.0 + v.clamp(0.0, 1.0) * (max_h - 2.0)).round();
         let bx = x + i as f64 * 3.0;
-        let bar_a = if i == 6 { 0.95 } else { 0.36 };
-        rounded_a(rect(bx, y_bottom - h, 2.0, h), 1.0, c, alpha * bar_a);
+        let (color, opacity) = if *v <= 0. {
+            (GUIDE, 0.36)
+        } else {
+            (meter_color(i as f64 / 6.), if i == 6 { 1. } else { 0.82 })
+        };
+        rounded_a(rect(bx, y_bottom - h, 2.0, h), 1.0, color, alpha * opacity);
     }
 }
 
-/// Compact sliding pill switch for settings toggles.
+/// Refined macOS-style sliding pill switch with crisp white thumb.
 fn toggle_switch(x: f64, y: f64, t: f64, alpha: f64) {
     if alpha <= 0.004 {
         return;
     }
     let t = t.clamp(0.0, 1.0);
-    let track_col = lerp_color(0x393b44, MINT, t);
-    rounded_a(rect(x, y, 34.0, 18.0), 9.0, track_col, alpha);
-    let knob_x = x + 9.0 + t * 16.0;
-    let knob_col = lerp_color(0xd8dae0, INK, t * 0.75);
-    circle_a(knob_x, y + 9.0, 6.5, knob_col, alpha);
+    let light = is_light();
+    let track_r = rect(x, y, 36.0, 20.0);
+    let off_col = Color(0x3a3d47, 0xb9c1ce);
+    let track_col = lerp_color(off_col, ACCENT, t);
+    rounded_a(track_r, 10.0, track_col, alpha);
+    if !light && t < 0.99 {
+        rounded_stroke_a(
+            track_r,
+            10.0,
+            Color(0xffffff, 0xffffff),
+            alpha * 0.10 * (1.0 - t),
+            1.0,
+        );
+    }
+    let knob_x = x + 10.0 + t * 16.0;
+    circle_a(
+        knob_x,
+        y + 10.5,
+        7.8,
+        Color(0x000000, 0x151922),
+        alpha * if light { 0.14 } else { 0.24 },
+    );
+    circle_a(knob_x, y + 10.0, 7.5, Color(0xffffff, 0xffffff), alpha);
 }
 
 pub struct Canvas<'a> {
@@ -430,6 +873,7 @@ pub struct Canvas<'a> {
     pub hits: &'a mut Vec<(NSRect, Action)>,
     pub canvas_w: f64,
     pub canvas_h: f64,
+    pub opacity: f64,
 }
 
 impl Canvas<'_> {
@@ -442,88 +886,58 @@ impl Canvas<'_> {
         let right = self.canvas_w;
         let center_y = self.canvas_h * 0.5;
 
-        let shell_w = a.shell_w.value.max(4.0);
-        let shell_h = a.shell_h.value.max(4.0);
-        let shell_x = right - shell_w;
-        let shell_y = center_y + a.shell_top.value;
-        let shell_r = a.shell_r.value.max(0.0);
-        let shell_lip = a.shell_lip.value.max(0.0);
-
-        // 1. Hover / pin detail card anchored to the rail left edge (never kicks outward when Settings expands)
+        let shape = glass::Shape::new(s, a, NSSize::new(right, self.canvas_h));
         let rail_alpha = a.effective_rail_alpha(s);
-        let card_open = a.card_open.value.clamp(0.0, 1.0);
-        let card_vis = card_open * smoothstep(320.0, rail_layout(s).width + 4.0, shell_w);
-        if card_vis > 0.005 {
-            let card_rail_left = (right - rail_layout(s).width).max(shell_x);
-            self.paint_hover_card(s, a, center_y, card_rail_left, card_vis, rail_alpha);
+        let outline = shape.outline();
+        panel(&outline, self.opacity);
+        NSGraphicsContext::saveGraphicsState_class();
+        outline.addClip();
+        if shape.reveal > 0.005 {
+            self.paint_hover_card(s, a, shape, rail_alpha);
         }
+        NSBezierPath::clipRect(shape.shell);
 
-        // 2. Continuous morphing main shell (Dot <-> Rail <-> Settings)
-        let shell = shell_tab_path(shell_x, shell_y, shell_w, shell_h, shell_r, shell_lip);
-        panel(&shell, INK, 1.0);
-
-        // 3. Collapsed edge dot indicator (subtly tinted amber >=80%, red >=100%)
+        // 3. Keep threshold alerts visible just beneath the composited orb.
         let dot_a = a.effective_dot_alpha();
         if dot_a > 0.004 {
             let max_frac = s
                 .rail_visible()
-                .map(|i| {
-                    s.db.models()[i]
-                        .summary(s.day, s.db.settings.period)
-                        .fraction()
-                })
+                .map(|i| s.rail_summary(i).fraction())
                 .fold(0.0_f64, f64::max);
-            let dot_col = if max_frac >= 1.0 {
-                RED
-            } else if max_frac >= 0.8 {
-                AMBER
-            } else {
-                WHITE
-            };
-            let dot_r = 2.3 * (0.65 + 0.35 * dot_a);
-            circle_a(right - 9.0, center_y, dot_r, dot_col, dot_a);
+            if max_frac >= 0.8 {
+                let tint = if max_frac >= 1.0 { RED } else { AMBER };
+                rounded_a(
+                    rect(
+                        right - anim::HANDLE_WIDTH / 2. - 4.,
+                        center_y + 15.0,
+                        8.0,
+                        2.0,
+                    ),
+                    1.0,
+                    tint,
+                    dot_a,
+                );
+            }
         }
 
         // 4. Rail contents (clipped cleanly to the morphing shell)
         if rail_alpha > 0.004 {
-            NSGraphicsContext::saveGraphicsState_class();
-            shell.addClip();
             self.paint_rail_contents(s, a, update, right, center_y, rail_alpha);
-            NSGraphicsContext::restoreGraphicsState_class();
         }
 
         // 5. Settings contents (clipped cleanly to the morphing shell)
         let settings_alpha = a.effective_settings_alpha();
         if settings_alpha > 0.004 {
-            NSGraphicsContext::saveGraphicsState_class();
-            shell.addClip();
             self.paint_settings_contents(s, a, update, right, center_y, settings_alpha);
-            NSGraphicsContext::restoreGraphicsState_class();
         }
+        NSGraphicsContext::restoreGraphicsState_class();
     }
 
-    fn paint_hover_card(
-        &mut self,
-        s: &State,
-        a: &Anim,
-        center_y: f64,
-        rail_left: f64,
-        card_open: f64,
-        rail_alpha: f64,
-    ) {
+    fn paint_hover_card(&mut self, s: &State, a: &Anim, shape: glass::Shape, rail_alpha: f64) {
         let models = s.db.models();
-        let card_w = CARD_WIDTH * card_open;
-        let card_h = a.card_h.value;
-        let card_y = center_y + a.card_slot_y.value;
-        let card_x = rail_left - card_w - CARD_GAP * card_open;
-        let radius = 16.0_f64.min(card_w * 0.5);
-        let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
-            rect(card_x, card_y, card_w, card_h),
-            radius,
-            radius,
-        );
-        panel(&path, 0x1a1b20, smoothstep(0.0, 0.45, card_open));
-
+        let card_open = shape.reveal;
+        let card_y = shape.card.origin.y;
+        let card_x = shape.card.origin.x;
         // Fade card content in smoothly across the expansion tail.
         let card_content_gate = smoothstep(0.32, 0.94, card_open) * rail_alpha;
         if card_content_gate <= 0.004 {
@@ -534,7 +948,7 @@ impl Canvas<'_> {
         let slide_x = (1.0 - card_open.min(1.0)) * 12.0;
 
         NSGraphicsContext::saveGraphicsState_class();
-        path.addClip();
+        NSBezierPath::clipRect(shape.card);
 
         let swap = a.card_swap.value.clamp(0.0, 1.0);
         let dir = a.card_slide_dir;
@@ -570,7 +984,8 @@ impl Canvas<'_> {
                 0.0
             };
             if let Some(m) = models.get(curr_idx) {
-                let interactive = s.screen == Screen::Rail && s.open() == Some(curr_idx);
+                let interactive =
+                    s.screen == Screen::Rail && s.open() == Some(curr_idx) && card_open > 0.99;
                 self.draw_card_details(
                     s,
                     a,
@@ -624,7 +1039,7 @@ impl Canvas<'_> {
             name.push_str(&format!(" · {mode}"));
         }
         let col = ox + 18.0;
-        left_a(&name, col, y + 22.0, 15.0, WHITE, alpha, width - 64.0);
+        left_a(&name, col, y + 22.0, 15.0, TEXT, alpha, width - 64.0);
         pin(ox + width - 23.0, y + 22.0, pin_t, c, alpha);
         if interactive {
             self.hit(rect(ox + width - 46.0, y, 46.0, 44.0), Action::Pin(idx));
@@ -638,12 +1053,11 @@ impl Canvas<'_> {
         if summary.managed {
             let split = col + 146.0;
             let base = m.antigravity_model();
-            let quota = if base.is_some() {
-                "Including cache reads"
-            } else if summary.account.is_some() {
-                "Shared quota used"
-            } else {
-                "Account quota"
+            let quota = match summary.account.map(|q| q.window) {
+                Some(WindowKind::Week) => "Weekly quota used",
+                Some(WindowKind::Session) => "Session quota used",
+                Some(_) => "Account quota used",
+                None => "Including cache reads",
             };
             left_a(
                 &format!("New tokens {period}"),
@@ -655,35 +1069,41 @@ impl Canvas<'_> {
                 120.0,
             );
             left_a(quota, split, y + 48.0, 11.5, DIM, alpha, 130.0);
-            left_a(
-                &compact(summary.headline()),
+            text_a(
+                &exact_tokens(summary.headline()),
                 col,
-                y + 70.0,
-                21.0,
-                WHITE,
+                y + 70.,
+                24.,
+                TEXT,
                 alpha,
-                122.0,
+                0.,
+                122.,
+                true,
             );
-            let secondary = if base.is_some() {
-                compact(summary.tokens)
+            let secondary = if summary.use_token_fallback() {
+                exact_tokens(summary.tokens)
             } else {
                 summary.percent()
             };
-            left_a(
+            text_a(
                 &secondary,
                 split,
-                y + 70.0,
-                21.0,
-                if secondary == "—" { DIM } else { c },
+                y + 70.,
+                24.,
+                if secondary == "—" { DIM } else { ORB_HUES[2] },
                 alpha,
-                108.0,
+                0.,
+                128.,
+                true,
             );
             line_a(col, y + 90.0, width - 36.0, alpha);
             if let Some(base) = base {
                 let text = if summary.tokens == 0 {
-                    format!("No activity {period}")
+                    format!("No live quota · No tokens recorded {period}")
                 } else {
-                    s.db.models()
+                    let modes = s
+                        .db
+                        .models()
                         .iter()
                         .filter(|other| !other.hidden && other.antigravity_model() == Some(base))
                         .map(|other| {
@@ -697,25 +1117,30 @@ impl Canvas<'_> {
                             )
                         })
                         .collect::<Vec<_>>()
-                        .join("   ·   ")
+                        .join("   ·   ");
+                    format!("No live quota · {modes}")
                 };
                 left_a(&text, col, y + 108.0, 11.5, DIM, alpha, width - 36.0);
             } else if let Some(q) = summary.account {
-                let window = match q.window {
-                    WindowKind::Week => "Week resets",
-                    WindowKind::Session => "Session resets",
-                    _ => "Resets",
-                };
-                let mut reset = format!("{window} {}", q.reset_label());
+                let mut reset = format!("Shared · Resets {}", q.reset_label());
                 if prefs.verbose
                     && let Some(week) = q.weekly
                 {
-                    reset.push_str(&format!("  ·  Week {:.0}%", week * 100.0));
+                    reset.push_str(&format!("  ·  Week {}", quota_percent(week)));
                 }
                 left_a(&reset, col, y + 108.0, 11.5, DIM, alpha, width - 36.0);
             } else {
                 left_a(
-                    "Account quota unavailable",
+                    &m.last_account.map_or_else(
+                        || {
+                            if summary.tokens == 0 {
+                                format!("No live quota · No tokens recorded {period}")
+                            } else {
+                                "No live quota · Showing local tokens".into()
+                            }
+                        },
+                        |q| q.historical_label(),
+                    ),
                     col,
                     y + 108.0,
                     11.5,
@@ -734,7 +1159,7 @@ impl Canvas<'_> {
                 ] {
                     let x = col + offset;
                     left_a(label, x, y + 137.0, 10.5, DIM, alpha, 61.0);
-                    left_a(&compact(value), x, y + 156.0, 12.0, WHITE, alpha, 46.0);
+                    left_a(&compact(value), x, y + 156.0, 12.0, TEXT, alpha, 46.0);
                 }
             }
             return;
@@ -760,12 +1185,12 @@ impl Canvas<'_> {
         let token = (prefs.display == Display::Tokens || summary.budget == 0.0)
             && !(summary.tokens == 0 && summary.spent > 0.0);
         let spent = if token {
-            compact(summary.tokens)
+            exact_tokens(summary.tokens)
         } else {
             prefs.money(summary.spent)
         };
         let left_value = if token && summary.cap > 0 {
-            compact(summary.cap.saturating_sub(summary.tokens))
+            exact_tokens(summary.cap.saturating_sub(summary.tokens))
         } else {
             summary.left(prefs)
         };
@@ -785,7 +1210,17 @@ impl Canvas<'_> {
         {
             let step = (width - 16.0) * 0.5;
             let col = ox + 18.0 + j as f64 * step;
-            left_a(value, col, y + 66.0, 18.0, WHITE, alpha, step - 2.0);
+            text_a(
+                value,
+                col,
+                y + 65.0,
+                22.0,
+                TEXT,
+                alpha,
+                0.,
+                step - 2.0,
+                true,
+            );
             left_a(desc, col, y + 85.0, 11.5, DIM, alpha, 80.0);
         }
 
@@ -821,14 +1256,18 @@ impl Canvas<'_> {
                 ox + 18.0,
                 y + 136.0,
                 11.5,
-                WHITE,
+                TEXT,
                 alpha,
                 width - 28.0,
             );
-            sparkline_bars(ox + 18.0, y + 163.0, m.sparkline(s.day), c, alpha);
+            sparkline_bars(ox + 18.0, y + 163.0, m.sparkline(s.day), alpha);
             let mut trend = String::from("7 days");
             if summary.calls > 0 {
-                trend.push_str(&format!("  ·  {} calls", compact(summary.calls)));
+                trend.push_str(&format!(
+                    "  ·  {} {}",
+                    compact(summary.calls),
+                    summary.call_unit()
+                ));
             }
             if summary.reasoning > 0 {
                 trend.push_str(&format!("  ·  {} think", compact(summary.reasoning)));
@@ -848,41 +1287,50 @@ impl Canvas<'_> {
     ) {
         let prefs = s.db.settings;
         let layout = rail_layout(s);
-        let top = center_y - rail_total_height(s) * 0.5 + anim::LIP;
+        let height = rail_total_height(s);
+        let top = center_y - height * 0.5 + anim::LIP;
         let rows = top + layout.header;
-        let x = right - layout.width + (1.0 - alpha) * 10.0;
+        let x = right - layout.width.min(a.shell_w.value);
         let interactive = s.screen == Screen::Rail;
         let gx = right - layout.header * 0.5;
-        let gy = top + layout.header * 0.5;
-        if prefs.minimal {
-            let metric = match prefs.display {
-                Display::Percent => "Usage",
-                Display::Tokens => "Tokens",
-                Display::Money => "Cost",
-            };
-            left_a(
-                metric,
-                x + 14.0,
-                gy,
-                12.5,
-                WHITE,
-                alpha,
-                layout.width - layout.header - 14.0,
-            );
-        } else {
-            left_a("TokenRail", x + 16.0, gy, 15.0, WHITE, alpha, 130.0);
+        // Keep controls inside the growing shell, including on tall rails.
+        let header_top = top.max(center_y + a.shell_top.value);
+        let gy = header_top + layout.header * 0.5;
+        let header_alpha = alpha * smoothstep(0.69, 0.95, 1. - a.dot_alpha.value);
+        if !prefs.minimal {
+            left_a("TokenRail", x + 16.0, gy, 15.0, TEXT, header_alpha, 130.0);
         }
-        gear(gx, gy, alpha, a.gear_hover.value);
+        let rx = if prefs.minimal {
+            x + layout.header * 0.5
+        } else {
+            gx - layout.header
+        };
+        refresh_icon(
+            rx,
+            gy,
+            header_alpha,
+            a.refresh_hover.value,
+            a.refresh_turn.value,
+        );
+        gear(gx, gy, header_alpha, a.gear_hover.value);
         if matches!(update, UpdateState::Available(_)) {
-            circle_a(gx + 10.0, gy - 10.0, 3.0, MINT, alpha);
+            circle_a(gx + 10.0, gy - 10.0, 3.0, MINT, header_alpha);
         }
         if interactive {
             self.hit(
-                rect(right - layout.header, top, layout.header, layout.header),
+                rect(x, header_top, layout.width - layout.header, layout.header),
+                Action::Refresh,
+            );
+            self.hit(
+                rect(
+                    right - layout.header,
+                    header_top,
+                    layout.header,
+                    layout.header,
+                ),
                 Action::Sidebar,
             );
         }
-        line_a(x + 16.0, rows - 2.0, layout.width - 32.0, alpha);
         if s.rail_visible().next().is_none() {
             let empty = s.db.models().is_empty();
             mid_a(
@@ -907,10 +1355,22 @@ impl Canvas<'_> {
             }
         }
 
+        let count = s.rail_visible().count();
+        let backing = dial_backing(self.opacity, prefs.appearance.blur);
         for (slot, i) in s.rail_visible().enumerate() {
+            let progress = a.unfold(slot, count);
+            let travel = a.travel(progress, height);
+            let phase = orb::trace_phase(progress);
+            let trace_alpha = if matches!(s.screen, Screen::Dot | Screen::Rail) {
+                1.
+            } else {
+                alpha
+            };
+            let alpha = alpha * smoothstep(0.55, 0.93, progress);
             let m = &s.db.models()[i];
             let summary = s.rail_summary(i);
-            let y = rows + slot as f64 * layout.row;
+            let target = rows + (slot as f64 + 0.5) * layout.row;
+            let y = center_y + (target - center_y) * travel - layout.row * 0.5;
             let cy = y + layout.row * 0.5;
             let (provider_id, c) = provider(&m.name);
             let frac = a.ring_frac[slot].value;
@@ -929,34 +1389,7 @@ impl Canvas<'_> {
                 alpha * hov * 0.12,
             );
             rounded_a(rect(x + inset, cy - 8.0, 2.0, 16.0), 1.0, c, alpha * pinned);
-            let model_counter = m.antigravity_model().is_some();
-            let (value, caption) = match prefs.display {
-                Display::Percent if model_counter => (compact(summary.headline()), "Tokens".into()),
-                Display::Money if model_counter => (
-                    prefs.money(summary.spent),
-                    format!("{} tok", compact(summary.headline())),
-                ),
-                Display::Percent => {
-                    let window = match summary.account.map(|q| q.window) {
-                        Some(WindowKind::Week) => "Weekly",
-                        Some(WindowKind::Session) => "Session",
-                        Some(_) => "Account",
-                        None if summary.managed => "No data",
-                        None => "Used",
-                    };
-                    (summary.percent(), window.to_string())
-                }
-                Display::Money => (prefs.money(summary.spent), summary.percent()),
-                Display::Tokens => (
-                    compact(summary.headline()),
-                    match prefs.period {
-                        Period::Today => "Today",
-                        Period::Week => "7 days",
-                        Period::Month => "30 days",
-                    }
-                    .into(),
-                ),
-            };
+            let (value, caption) = summary.rail_readout(prefs);
             let money = prefs.display == Display::Money;
             let value_width = if money { 74.0 } else { 52.0 };
             if interactive {
@@ -965,80 +1398,91 @@ impl Canvas<'_> {
                     Action::Pin(i),
                 );
             }
-            let icon_x = x + if prefs.minimal { 30.0 } else { 32.0 };
-            ring(icon_x, cy, frac, c, alpha, hov, prefs.minimal);
-            self.icons.draw(
-                &m.name,
+            let icon_x = right - a.ring_offset(s, travel);
+            let grow = smoothstep(0.59, 0.97, progress);
+            ring(
                 icon_x,
                 cy,
-                if prefs.minimal { 24.0 } else { 16.0 },
+                summary.limit_label().map(|_| frac * grow),
                 alpha,
+                hov,
+                prefs.minimal,
+                backing,
             );
+            let diameter = if prefs.minimal { 24. } else { 16. };
+            let fill = smoothstep(0.64, 0.98, phase);
+            self.icons.draw(&m.name, icon_x, cy, diameter, alpha * fill);
+            if phase > 0. && phase < 1. && !a.reduce_motion {
+                let size = if provider_id.is_empty() {
+                    if prefs.minimal { 37. } else { 30. }
+                } else {
+                    diameter
+                };
+                trace::draw(provider_id, icon_x, cy, size, phase, trace_alpha);
+            }
+            // Delay labels until the rings have cleared their text columns.
+            let alpha = alpha * smoothstep(0.72, 0.92, travel);
             if prefs.minimal {
                 if let Some(agent) = source_badge(&m.name, provider_id) {
                     let bx = icon_x - 14.0;
                     let by = cy + 14.0;
-                    circle_a(bx, by, 10.5, INK, alpha);
-                    circle_a(bx, by, 9.0, 0x303138, alpha);
+                    circle_a(bx, by, 10.5, SURFACE, alpha);
+                    circle_a(bx, by, 9.0, Color(0x303138, 0xffffff), alpha);
                     self.icons.draw(agent, bx, by, 13.0, alpha);
                 }
-                let tokens = prefs.display == Display::Percent && model_counter;
-                let size = match prefs.display {
-                    Display::Percent if !tokens => 15.0,
-                    Display::Money => 13.0,
-                    _ => 14.0,
+                let labeled = prefs.display == Display::Percent;
+                let size = if labeled && !summary.use_token_fallback() {
+                    19.
+                } else {
+                    17.
                 };
                 let column = layout.width - 64.0;
-                let value_x = right - 10.0 - column * 0.5;
+                let value_x = right - 10.0 - column * 0.5 + (1. - travel) * 40.;
                 text_a(
                     &value,
                     value_x,
-                    if tokens { cy - 6.5 } else { cy },
+                    if labeled { cy - 6.5 } else { cy },
                     size,
-                    if value == "—" { DIM } else { WHITE },
+                    if value == "—" { DIM } else { TEXT },
                     alpha,
                     0.5,
                     column,
                     true,
                 );
-                if tokens {
-                    mid_a("tokens", value_x, cy + 9.5, 10.0, DIM, alpha, column);
+                if labeled {
+                    mid_a(&caption, value_x, cy + 10.5, 10., DIM, alpha, column + 3.);
                 }
                 continue;
             }
             let (title, mut source) = m.display_labels();
-            if model_counter {
+            if m.antigravity_model().is_some() {
                 source = "Antigravity".into();
             }
-            let text_width = layout.width - 56.0 - 16.0 - value_width - 4.0;
+            // Carry the name with its ring until the rail reaches full width.
+            let name_x = icon_x + 24.;
+            let text_width = right - name_x - 16.0 - value_width - 4.0;
             left_a(
                 &title,
-                x + 56.0,
+                name_x,
                 if source.is_empty() { cy } else { cy - 8.5 },
                 13.0,
-                WHITE,
+                TEXT,
                 alpha,
                 text_width,
             );
             if !source.is_empty() {
-                left_a(
-                    &source,
-                    x + 56.0,
-                    cy + 9.0,
-                    11.0,
-                    DIM,
-                    alpha,
-                    layout.width - 128.0,
-                );
+                left_a(&source, name_x, cy + 9.0, 11.0, DIM, alpha, text_width);
             }
-            right_a(
+            text_a(
                 &value,
-                right - 16.0,
+                right - 16.,
                 cy - 8.5,
-                if money { 12.0 } else { 14.0 },
-                if value == "—" { DIM } else { WHITE },
+                if money { 16. } else { 19. },
+                if value == "—" { DIM } else { TEXT },
                 alpha,
+                1.,
                 value_width,
+                true,
             );
             right_a(
                 &caption,
@@ -1053,74 +1497,110 @@ impl Canvas<'_> {
     }
 
     fn pager(&mut self, s: &State, x: f64, y: f64, width: f64, alpha: f64, interactive: bool) {
-        mid_a("‹", x - width / 2.0 + 6.0, y, 18.0, DIM, alpha, 12.0);
-        mid_a("›", x + width / 2.0 - 6.0, y, 18.0, DIM, alpha, 12.0);
-        mid_a(
-            &format!("{}/{}", s.costs_page + 1, s.costs_pages()),
+        let h = 26.0;
+        let r = rect(x - width * 0.5, y - h * 0.5, width, h);
+        pill_btn_a(r, h * 0.5, 0.0, alpha);
+        chevron_glyph(r.origin.x + 15.0, y, -1.0, 3.6, DIM, alpha);
+        chevron_glyph(r.origin.x + width - 15.0, y, 1.0, 3.6, DIM, alpha);
+        text_w(
+            &format!("Page {} of {}", s.costs_page + 1, s.costs_pages()),
             x,
             y,
-            10.0,
-            WHITE,
+            11.0,
+            W_MEDIUM,
+            TEXT,
             alpha,
-            width - 20.0,
+            0.5,
+            width - 42.0,
+            true,
         );
         if interactive {
             self.hit(
-                rect(x - width / 2.0 - 4.0, y - 12.0, width / 2.0 + 4.0, 24.0),
+                rect(r.origin.x, r.origin.y - 2.0, width * 0.5, h + 4.0),
                 Action::Page(-1),
             );
-            self.hit(rect(x, y - 12.0, width / 2.0 + 4.0, 24.0), Action::Page(1));
+            self.hit(
+                rect(x, r.origin.y - 2.0, width * 0.5, h + 4.0),
+                Action::Page(1),
+            );
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn segment(
+    fn segmented(
         &mut self,
-        ox: f64,
-        oy: f64,
-        y: f64,
-        title: &str,
+        r: NSRect,
         items: &[&str],
         pos: f64,
-        row: usize,
+        font_size: f64,
         alpha: f64,
         interactive: bool,
+        action: impl Fn(usize) -> Action,
     ) {
-        left_a(title, ox + 20.0, oy + y, 12.0, DIM, alpha, 315.0);
+        let light = is_light();
+        let radius = (r.size.height * 0.30).min(9.0);
         rounded_a(
-            rect(ox + 20.0, oy + y + 12.0, 320.0, 34.0),
-            11.0,
-            0x202226,
-            alpha,
+            r,
+            radius,
+            Color(0x000000, 0x151922),
+            alpha * if light { 0.07 } else { 0.28 },
         );
-        let step = 314.0 / items.len() as f64;
-
-        // Smoothly sliding active pill thumb
+        rounded_stroke_a(
+            r,
+            radius,
+            Color(0xffffff, 0x151922),
+            alpha * if light { 0.05 } else { 0.07 },
+            1.0,
+        );
+        let pad = 2.5;
+        let step = (r.size.width - pad * 2.0) / items.len() as f64;
         let clamped_pos = pos.clamp(0.0, (items.len().saturating_sub(1)) as f64);
-        let pill_x = ox + 23.0 + step * clamped_pos;
-        rounded_a(
-            rect(pill_x, oy + y + 15.0, step, 28.0),
-            8.0,
-            0x383b42,
-            alpha,
+        let thumb = rect(
+            r.origin.x + pad + step * clamped_pos,
+            r.origin.y + pad,
+            step,
+            r.size.height - pad * 2.0,
         );
+        let thumb_r = (radius - 2.0).max(5.0);
+        if light {
+            rounded_a(
+                rect(
+                    thumb.origin.x,
+                    thumb.origin.y + 0.75,
+                    thumb.size.width,
+                    thumb.size.height,
+                ),
+                thumb_r,
+                Color(0x151922, 0x151922),
+                alpha * 0.08,
+            );
+            rounded_a(thumb, thumb_r, Color(0xffffff, 0xffffff), alpha * 0.96);
+            rounded_stroke_a(thumb, thumb_r, Color(0x151922, 0x151922), alpha * 0.09, 1.0);
+        } else {
+            rounded_a(thumb, thumb_r, Color(0x363a46, 0xffffff), alpha * 0.96);
+            rounded_stroke_a(thumb, thumb_r, Color(0xffffff, 0xffffff), alpha * 0.14, 1.0);
+        }
 
+        let cy = r.origin.y + r.size.height * 0.5;
         for (i, label) in items.iter().enumerate() {
-            let x = ox + 23.0 + step * i as f64;
-            let r = rect(x, oy + y + 12.0, step, 34.0);
+            let x = r.origin.x + pad + step * i as f64;
             let active = (1.0 - (pos - i as f64).abs()).clamp(0.0, 1.0);
-            let fg = lerp_color(DIM, WHITE, active);
-            mid_a(
+            let fg = lerp_color(DIM, TEXT, active);
+            let weight = if active > 0.5 { W_SEMIBOLD } else { W_MEDIUM };
+            text_w(
                 label,
-                x + step / 2.0,
-                oy + y + 29.0,
-                12.0,
+                x + step * 0.5,
+                cy,
+                font_size,
+                weight,
                 fg,
                 alpha,
-                step - 4.0,
+                0.5,
+                step - 6.0,
+                false,
             );
             if interactive {
-                self.hit(r, Action::Select(row, i))
+                self.hit(rect(x, r.origin.y, step, r.size.height), action(i));
             }
         }
     }
@@ -1135,50 +1615,203 @@ impl Canvas<'_> {
         center_y: f64,
         alpha: f64,
     ) {
-        let ox = right - 360.0 + (1.0 - alpha) * 8.0;
+        let ox = right - anim::SETTINGS_WIDTH + (1.0 - alpha) * 8.0;
         let oy = center_y - anim::SETTINGS_ORIGIN;
         let interactive = matches!(
             s.screen,
-            Screen::Sidebar | Screen::Models | Screen::Costs | Screen::Edit(_)
+            Screen::Sidebar | Screen::Style | Screen::Models | Screen::Costs | Screen::Edit(_)
         );
+        let light = is_light();
 
-        // Close (×) button with smooth hover brighten
-        let close_bg = lerp_color(0x26282e, 0x393b44, a.close_hover.value);
-        let close_fg = lerp_color(DIM, WHITE, a.close_hover.value);
-        circle_a(ox + 326.0, oy + 51.0, 13.0, close_bg, alpha);
-        mid_a("×", ox + 326.0, oy + 50.0, 17.0, close_fg, alpha, 20.0);
+        // Close (×) button with crisp vector strokes
+        let close_hov = a.close_hover.value.clamp(0.0, 1.0);
+        circle_a(
+            ox + 366.0,
+            oy + HEADER_Y,
+            12.0,
+            Color(0xffffff, 0x151922),
+            alpha
+                * if light {
+                    0.06 + 0.08 * close_hov
+                } else {
+                    0.08 + 0.09 * close_hov
+                },
+        );
+        close_glyph(
+            ox + 366.0,
+            oy + HEADER_Y,
+            lerp_color(DIM, TEXT, close_hov),
+            alpha,
+        );
         if interactive {
-            self.hit(rect(ox + 306.0, oy + 31.0, 40.0, 40.0), Action::Cancel);
+            self.hit(rect(ox + 348.0, oy + 8.0, 36.0, 36.0), Action::Cancel);
         }
 
-        // Header: crossfade between the settings tabs and the editor title
+        // Header: crossfade between the pill tab bar and the model editor header
         let edit_t = a.edit_mode_t.value.clamp(0.0, 1.0);
         let tab_header_a = alpha * (1.0 - edit_t);
         if tab_header_a > 0.004 {
-            let costs_t = a.costs_tab_t.value.clamp(0.0, 1.0);
-            let models_t = a.models_tab_t.value.clamp(0.0, 1.0);
-            let sidebar_t = 1.0 - costs_t - models_t;
-            for (title, start, end, selected, action) in [
-                ("Sidebar", 10.0, 96.0, sidebar_t, Action::Sidebar),
-                ("Models", 96.0, 181.0, models_t, Action::Models),
-                ("Token costs", 181.0, 303.0, costs_t, Action::Costs),
-            ] {
-                left_a(
+            text_w(
+                "Settings",
+                ox + 18.0,
+                oy + HEADER_Y,
+                15.0,
+                W_SEMIBOLD,
+                TEXT,
+                tab_header_a,
+                0.0,
+                200.0,
+                false,
+            );
+
+            // Modern segmented pill tab bar with smooth sliding active indicator
+            let bar = rect(
+                ox + SETTINGS_PAD,
+                oy + TAB_BAR_Y,
+                SETTINGS_CONTENT_W,
+                TAB_BAR_H,
+            );
+            rounded_a(
+                bar,
+                11.0,
+                Color(0x000000, 0x151922),
+                tab_header_a * if light { 0.07 } else { 0.30 },
+            );
+            rounded_stroke_a(
+                bar,
+                11.0,
+                Color(0xffffff, 0x151922),
+                tab_header_a * if light { 0.05 } else { 0.075 },
+                1.0,
+            );
+            let pad = 3.0;
+            let step = (SETTINGS_CONTENT_W - pad * 2.0) / 4.0;
+            let tab_pos = a.tab_pos.value.clamp(0.0, 3.0);
+
+            // Hover tint on inactive tabs
+            for i in 0..4 {
+                let active = (1.0 - (tab_pos - i as f64).abs()).clamp(0.0, 1.0);
+                let hov = a.tab_hover[i].value.clamp(0.0, 1.0) * (1.0 - active);
+                if hov > 0.01 {
+                    rounded_a(
+                        rect(
+                            bar.origin.x + pad + step * i as f64,
+                            bar.origin.y + pad,
+                            step,
+                            TAB_BAR_H - pad * 2.0,
+                        ),
+                        8.5,
+                        Color(0xffffff, 0xffffff),
+                        tab_header_a * hov * if light { 0.42 } else { 0.065 },
+                    );
+                }
+            }
+
+            // Sliding active pill
+            let pill = rect(
+                bar.origin.x + pad + step * tab_pos,
+                bar.origin.y + pad,
+                step,
+                TAB_BAR_H - pad * 2.0,
+            );
+            if light {
+                rounded_a(
+                    rect(
+                        pill.origin.x,
+                        pill.origin.y + 0.75,
+                        pill.size.width,
+                        pill.size.height,
+                    ),
+                    8.5,
+                    Color(0x151922, 0x151922),
+                    tab_header_a * 0.08,
+                );
+                rounded_a(pill, 8.5, Color(0xffffff, 0xffffff), tab_header_a * 0.96);
+                rounded_stroke_a(
+                    pill,
+                    8.5,
+                    Color(0x151922, 0x151922),
+                    tab_header_a * 0.09,
+                    1.0,
+                );
+            } else {
+                rounded_a(pill, 8.5, Color(0x343844, 0xffffff), tab_header_a * 0.96);
+                rounded_stroke_a(
+                    pill,
+                    8.5,
+                    Color(0xffffff, 0xffffff),
+                    tab_header_a * 0.14,
+                    1.0,
+                );
+            }
+
+            let cy = bar.origin.y + TAB_BAR_H * 0.5;
+            for (i, (title, action)) in [
+                ("Rail", Action::Sidebar),
+                ("Models", Action::Models),
+                ("Costs", Action::Costs),
+                ("Style", Action::Style),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = bar.origin.x + pad + step * i as f64;
+                let active = (1.0 - (tab_pos - i as f64).abs()).clamp(0.0, 1.0);
+                let hov = a.tab_hover[i].value.clamp(0.0, 1.0);
+                let emphasis = active.max(hov * 0.45);
+                let weight = if active > 0.5 { W_SEMIBOLD } else { W_MEDIUM };
+                let label_w = measure_w(title, 12.0, weight);
+                let group_w = 11.0 + 5.0 + label_w;
+                let start_x = x + (step - group_w) * 0.5;
+                let icon_col = lerp_color(lerp_color(MUTE, TEXT, hov * 0.5), ACCENT, active);
+                tab_icon(i, start_x + 5.5, cy, icon_col, tab_header_a);
+                text_w(
                     title,
-                    ox + start + 10.0,
-                    oy + 51.0,
-                    16.0,
-                    lerp_color(MUTE, WHITE, selected),
+                    start_x + 16.0,
+                    cy,
+                    12.0,
+                    weight,
+                    lerp_color(DIM, TEXT, emphasis),
                     tab_header_a,
-                    end - start - 12.0,
+                    0.0,
+                    step - 18.0,
+                    false,
                 );
                 if interactive && !matches!(s.screen, Screen::Edit(_)) {
-                    self.hit(rect(ox + start, oy + 33.0, end - start, 36.0), action);
+                    self.hit(rect(x, bar.origin.y, step, TAB_BAR_H), action);
                 }
             }
         }
+
         let edit_header_a = alpha * edit_t;
         if edit_header_a > 0.004 {
+            let back = rect(
+                ox + BACK_BTN_RECT.origin.x,
+                oy + BACK_BTN_RECT.origin.y,
+                BACK_BTN_RECT.size.width,
+                BACK_BTN_RECT.size.height,
+            );
+            pill_btn_a(back, 8.0, a.back_hover.value, edit_header_a);
+            let back_cy = back.origin.y + back.size.height * 0.5;
+            let back_w = measure_w("Back", 12.0, W_MEDIUM);
+            let back_start = back.origin.x + (back.size.width - (5.0 + 5.0 + back_w)) * 0.5;
+            chevron_glyph(back_start + 2.5, back_cy, -1.0, 3.6, TEXT, edit_header_a);
+            text_w(
+                "Back",
+                back_start + 10.0,
+                back_cy,
+                12.0,
+                W_MEDIUM,
+                TEXT,
+                edit_header_a,
+                0.0,
+                40.0,
+                false,
+            );
+            if interactive && matches!(s.screen, Screen::Edit(_)) {
+                self.hit(back, Action::Cancel);
+            }
+
             let edit_index = match a.settings_curr {
                 Screen::Edit(i) => i,
                 _ => match a.settings_prev {
@@ -1186,39 +1819,105 @@ impl Canvas<'_> {
                     _ => None,
                 },
             };
-            let name = edit_index
-                .and_then(|i| s.db.models().get(i).map(|m| m.name.as_str()))
-                .unwrap_or("Add model");
-            left_a(
-                name,
-                ox + 20.0,
-                oy + 51.0,
-                16.0,
-                WHITE,
+            let model = edit_index.and_then(|i| s.db.models().get(i));
+            card_a(
+                rect(ox + SETTINGS_PAD, oy + 47.0, 30.0, 30.0),
+                9.0,
                 edit_header_a,
-                275.0,
             );
+            if let Some(m) = model {
+                self.icons.draw(
+                    &m.name,
+                    ox + SETTINGS_PAD + 15.0,
+                    oy + 62.0,
+                    18.0,
+                    edit_header_a,
+                );
+                let (title, agent) = m.display_labels();
+                text_w(
+                    &title,
+                    ox + 56.0,
+                    oy + 55.0,
+                    14.5,
+                    W_SEMIBOLD,
+                    TEXT,
+                    edit_header_a,
+                    0.0,
+                    320.0,
+                    false,
+                );
+                let sub = if agent.is_empty() {
+                    "Daily limits & pricing per 1M tokens"
+                } else {
+                    agent.as_str()
+                };
+                text_w(
+                    sub,
+                    ox + 56.0,
+                    oy + 71.0,
+                    11.0,
+                    W_REGULAR,
+                    DIM,
+                    edit_header_a,
+                    0.0,
+                    320.0,
+                    false,
+                );
+            } else {
+                plus_glyph(ox + SETTINGS_PAD + 15.0, oy + 62.0, ACCENT, edit_header_a);
+                text_w(
+                    "Add model",
+                    ox + 56.0,
+                    oy + 55.0,
+                    14.5,
+                    W_SEMIBOLD,
+                    TEXT,
+                    edit_header_a,
+                    0.0,
+                    320.0,
+                    false,
+                );
+                text_w(
+                    "Configure daily limits & token pricing",
+                    ox + 56.0,
+                    oy + 71.0,
+                    11.0,
+                    W_REGULAR,
+                    DIM,
+                    edit_header_a,
+                    0.0,
+                    320.0,
+                    false,
+                );
+            }
         }
 
-        // Settings body: smooth crossfade + subtle directional slide on tab / edit changes
+        // Settings body: smooth crossfade + directional slide clipped cleanly between header & footer
+        NSGraphicsContext::saveGraphicsState_class();
+        NSBezierPath::clipRect(rect(
+            ox,
+            oy + 84.0,
+            anim::SETTINGS_WIDTH,
+            FOOTER_DIVIDER_Y - 84.0,
+        ));
         let swap = a.settings_swap.value.clamp(0.0, 1.0);
         let dir = a.settings_slide_dir;
         if let Some(prev) = a.settings_prev
             && swap < 0.999
         {
             let out_a = smoothstep(0.40, 0.0, swap) * alpha;
-            let dx = -dir * 10.0 * swap;
+            let dx = -dir * 8.0 * swap;
             self.paint_settings_body(s, a, update, prev, ox + dx, oy, out_a, false);
         }
 
         let in_t = if a.settings_prev.is_some() {
-            smoothstep(0.32, 1.0, swap)
+            smoothstep(0.30, 1.0, swap)
         } else {
             1.0
         };
         let in_a = in_t * alpha;
         let dx = if a.settings_prev.is_some() {
-            dir * 10.0 * (1.0 - in_t)
+            dir * 8.0 * (1.0 - in_t)
         } else {
             0.0
         };
@@ -1232,39 +1931,97 @@ impl Canvas<'_> {
             in_a,
             interactive,
         );
+        NSGraphicsContext::restoreGraphicsState_class();
 
+        // Inline error banner above footer
         if !s.error.is_empty() {
-            left_a(&s.error, ox + 20.0, oy + 402.0, 12.0, RED, alpha, 320.0)
+            let err_r = rect(ox + SETTINGS_PAD, oy + 427.0, SETTINGS_CONTENT_W, 29.0);
+            rounded_a(err_r, 8.5, RED, alpha * if light { 0.12 } else { 0.16 });
+            rounded_stroke_a(err_r, 8.5, RED, alpha * 0.38, 1.0);
+            text_w(
+                &s.error,
+                err_r.origin.x + 12.0,
+                err_r.origin.y + 14.5,
+                11.5,
+                W_MEDIUM,
+                RED,
+                alpha,
+                0.0,
+                SETTINGS_CONTENT_W - 24.0,
+                false,
+            );
         }
 
-        // Primary CTA pill ("Save changes" / "Done") with smooth hover brighten
-        let r = rect(ox + 16.0, oy + 421.0, 328.0, 45.0);
-        let btn_col = lerp_color(0xf0f1f4, 0xffffff, a.save_hover.value);
-        rounded_a(r, 22.5, btn_col, alpha);
+        // Persistent footer bar: Cancel (secondary) + Save changes / Done (primary)
+        inset_line_a(
+            ox + SETTINGS_PAD,
+            oy + FOOTER_DIVIDER_Y,
+            SETTINGS_CONTENT_W,
+            alpha,
+        );
+
+        let cancel_r = rect(
+            ox + SETTINGS_PAD,
+            oy + FOOTER_BTN_Y,
+            CANCEL_BTN_W,
+            FOOTER_BTN_H,
+        );
+        pill_btn_a(cancel_r, 10.0, a.cancel_hover.value, alpha);
+        text_w(
+            "Cancel",
+            cancel_r.origin.x + CANCEL_BTN_W * 0.5,
+            cancel_r.origin.y + FOOTER_BTN_H * 0.5,
+            12.5,
+            W_MEDIUM,
+            lerp_color(DIM, TEXT, 0.6 + 0.4 * a.cancel_hover.value),
+            alpha,
+            0.5,
+            CANCEL_BTN_W - 12.0,
+            false,
+        );
+        if interactive {
+            self.hit(cancel_r, Action::Cancel);
+        }
+
+        let save_r = rect(ox + SAVE_BTN_X, oy + FOOTER_BTN_Y, SAVE_BTN_W, FOOTER_BTN_H);
+        let btn_col = lerp_color(
+            Color(0xf2f4f8, 0x1a202c),
+            Color(0xffffff, 0x090d14),
+            a.save_hover.value,
+        );
+        rounded_a(save_r, 10.0, btn_col, alpha);
+        let save_cy = save_r.origin.y + FOOTER_BTN_H * 0.5;
+        let save_fg = Color(0x141519, 0xffffff);
         if tab_header_a > 0.004 {
-            mid_a(
+            text_w(
                 "Save changes",
-                ox + 180.0,
-                oy + 443.0,
-                14.0,
-                INK,
+                save_r.origin.x + SAVE_BTN_W * 0.5,
+                save_cy,
+                13.0,
+                W_SEMIBOLD,
+                save_fg,
                 tab_header_a,
-                300.0,
+                0.5,
+                SAVE_BTN_W - 16.0,
+                false,
             );
         }
         if edit_header_a > 0.004 {
-            mid_a(
+            text_w(
                 "Done",
-                ox + 180.0,
-                oy + 443.0,
-                14.0,
-                INK,
+                save_r.origin.x + SAVE_BTN_W * 0.5,
+                save_cy,
+                13.0,
+                W_SEMIBOLD,
+                save_fg,
                 edit_header_a,
-                300.0,
+                0.5,
+                SAVE_BTN_W - 16.0,
+                false,
             );
         }
         if interactive {
-            self.hit(r, Action::Save)
+            self.hit(save_r, Action::Save);
         }
     }
 
@@ -1284,7 +2041,202 @@ impl Canvas<'_> {
             return;
         }
         let prefs = s.db.settings;
+        let light = is_light();
         match screen {
+            Screen::Style => {
+                let style = prefs.appearance;
+                // Card 1: Surface & Appearance
+                card_a(
+                    rect(ox + SETTINGS_PAD, oy + 94.0, SETTINGS_CONTENT_W, 128.0),
+                    13.0,
+                    alpha,
+                );
+                text_w(
+                    "Surface",
+                    ox + 30.0,
+                    oy + 111.0,
+                    11.5,
+                    W_MEDIUM,
+                    DIM,
+                    alpha,
+                    0.0,
+                    200.0,
+                    false,
+                );
+                self.segmented(
+                    rect(ox + 28.0, oy + 123.0, 340.0, 28.0),
+                    &["Glass", "Solid"],
+                    a.seg_pos[3].value,
+                    12.0,
+                    alpha,
+                    interactive,
+                    |i| Action::Select(3, i),
+                );
+                inset_line_a(ox + 30.0, oy + 160.0, 336.0, alpha);
+                text_w(
+                    "Appearance",
+                    ox + 30.0,
+                    oy + 174.0,
+                    11.5,
+                    W_MEDIUM,
+                    DIM,
+                    alpha,
+                    0.0,
+                    200.0,
+                    false,
+                );
+                self.segmented(
+                    rect(ox + 28.0, oy + 186.0, 340.0, 28.0),
+                    &["System", "Light", "Dark"],
+                    a.seg_pos[4].value,
+                    12.0,
+                    alpha,
+                    interactive,
+                    |i| Action::Select(4, i),
+                );
+
+                // Card 2: Glass tuning sliders
+                card_a(
+                    rect(ox + SETTINGS_PAD, oy + 232.0, SETTINGS_CONTENT_W, 144.0),
+                    13.0,
+                    alpha,
+                );
+                for (idx, (slider, title, value, y)) in [
+                    (
+                        Slider::Transparency,
+                        "Transparency",
+                        style.transparency,
+                        252.0,
+                    ),
+                    (Slider::Blur, "Glass blur", style.blur, 324.0),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if idx == 1 {
+                        inset_line_a(ox + 30.0, oy + 304.0, 336.0, alpha);
+                    }
+                    let value = value.min(slider.limit());
+                    let f = f64::from(value) / f64::from(slider.limit());
+                    let opacity = if style.glass { alpha } else { alpha * 0.40 };
+                    text_w(
+                        title,
+                        ox + 30.0,
+                        oy + y,
+                        12.5,
+                        W_MEDIUM,
+                        TEXT,
+                        opacity,
+                        0.0,
+                        220.0,
+                        false,
+                    );
+                    // Tabular percentage badge
+                    let badge = rect(ox + 320.0, oy + y - 10.5, 46.0, 21.0);
+                    rounded_a(
+                        badge,
+                        6.5,
+                        Color(0xffffff, 0x151922),
+                        opacity * if light { 0.06 } else { 0.08 },
+                    );
+                    text_w(
+                        &format!("{value}%"),
+                        badge.origin.x + 23.0,
+                        oy + y,
+                        11.5,
+                        W_MEDIUM,
+                        TEXT,
+                        opacity,
+                        0.5,
+                        42.0,
+                        true,
+                    );
+                    let x = ox + Slider::INSET;
+                    let cy = oy + y + 29.0;
+                    rounded_a(
+                        rect(x, cy - 2.5, Slider::LENGTH, 5.0),
+                        2.5,
+                        Color(0xffffff, 0x151922),
+                        opacity * 0.14,
+                    );
+                    if f > 0.0 {
+                        gradient_pill_a(
+                            rect(x, cy - 2.5, (Slider::LENGTH * f).max(5.0), 5.0),
+                            2.5,
+                            SLIDER_START,
+                            SLIDER_END,
+                            opacity,
+                        );
+                    }
+                    let thumb_x = x + Slider::LENGTH * f;
+                    circle_a(
+                        thumb_x,
+                        cy + 0.75,
+                        8.8,
+                        Color(0x000000, 0x151922),
+                        opacity * if light { 0.16 } else { 0.30 },
+                    );
+                    circle_a(thumb_x, cy, 8.0, Color(0xffffff, 0xffffff), opacity);
+                    rounded_stroke_a(
+                        rect(thumb_x - 8.0, cy - 8.0, 16.0, 16.0),
+                        8.0,
+                        Color(0x151922, 0x151922),
+                        opacity * if light { 0.14 } else { 0.18 },
+                        1.0,
+                    );
+                    if interactive && style.glass {
+                        self.hit(
+                            rect(ox + 20.0, cy - 16.0, 356.0, 32.0),
+                            Action::Slide(slider),
+                        );
+                    }
+                }
+
+                let hint = if NSWorkspace::sharedWorkspace()
+                    .accessibilityDisplayShouldReduceTransparency()
+                {
+                    "Reduce Transparency is enabled in macOS."
+                } else if !style.glass {
+                    "Switch to Glass to adjust transparency and blur."
+                } else {
+                    "Applies live to the orb, rail, detail cards and settings."
+                };
+                text_w(
+                    hint,
+                    ox + anim::SETTINGS_WIDTH * 0.5,
+                    oy + 394.0,
+                    11.5,
+                    W_REGULAR,
+                    DIM,
+                    alpha,
+                    0.5,
+                    356.0,
+                    false,
+                );
+
+                let reset = rect(
+                    ox + RESET_STYLE_RECT.origin.x,
+                    oy + RESET_STYLE_RECT.origin.y,
+                    RESET_STYLE_RECT.size.width,
+                    RESET_STYLE_RECT.size.height,
+                );
+                pill_btn_a(reset, 16.0, a.reset_hover.value, alpha);
+                text_w(
+                    "Restore defaults",
+                    reset.origin.x + reset.size.width * 0.5,
+                    reset.origin.y + reset.size.height * 0.5,
+                    12.0,
+                    W_MEDIUM,
+                    TEXT,
+                    alpha,
+                    0.5,
+                    140.0,
+                    false,
+                );
+                if interactive {
+                    self.hit(reset, Action::ResetStyle);
+                }
+            }
             Screen::Sidebar => {
                 let cur = prefs.currency();
                 let money_seg = if prefs.minimal {
@@ -1292,45 +2244,82 @@ impl Canvas<'_> {
                 } else {
                     format!("{} and %", cur.symbol().trim())
                 };
-                self.segment(
-                    ox,
-                    oy,
-                    79.0,
+
+                // Card 1: Display & Period
+                card_a(
+                    rect(ox + SETTINGS_PAD, oy + 94.0, SETTINGS_CONTENT_W, 124.0),
+                    13.0,
+                    alpha,
+                );
+                text_w(
                     "Show on rail",
-                    &["Percent", &money_seg, "Tokens"],
+                    ox + 30.0,
+                    oy + 110.0,
+                    11.5,
+                    W_MEDIUM,
+                    DIM,
+                    alpha,
+                    0.0,
+                    200.0,
+                    false,
+                );
+                self.segmented(
+                    rect(ox + 28.0, oy + 121.0, 340.0, 28.0),
+                    &["% or tokens", &money_seg, "Tokens"],
                     a.seg_pos[0].value,
-                    0,
+                    12.0,
                     alpha,
                     interactive,
+                    |i| Action::Select(0, i),
                 );
-                self.segment(
-                    ox,
-                    oy,
-                    139.0,
-                    "Usage data",
-                    &["Live feed", "Manual"],
-                    a.seg_pos[1].value,
-                    1,
+                inset_line_a(ox + 30.0, oy + 157.0, 336.0, alpha);
+                text_w(
+                    "Time period",
+                    ox + 30.0,
+                    oy + 171.0,
+                    11.5,
+                    W_MEDIUM,
+                    DIM,
                     alpha,
-                    interactive,
+                    0.0,
+                    200.0,
+                    false,
                 );
-                self.segment(
-                    ox,
-                    oy,
-                    199.0,
-                    "Period",
-                    &["Today", "Last 7 days", "Last 30 days"],
+                self.segmented(
+                    rect(ox + 28.0, oy + 182.0, 340.0, 28.0),
+                    &["Today", "7 days", "30 days"],
                     a.seg_pos[2].value,
-                    2,
+                    12.0,
                     alpha,
                     interactive,
+                    |i| Action::Select(2, i),
                 );
+
+                // Card 2: Layout, Data & Currency (5 clean rows)
+                card_a(
+                    rect(
+                        ox + SETTINGS_PAD,
+                        oy + PREF_CARD_Y,
+                        SETTINGS_CONTENT_W,
+                        PREF_ROW_H * 5.0,
+                    ),
+                    13.0,
+                    alpha,
+                );
+                for row in 1..5 {
+                    inset_line_a(
+                        ox + 30.0,
+                        oy + PREF_CARD_Y + row as f64 * PREF_ROW_H,
+                        336.0,
+                        alpha,
+                    );
+                }
 
                 let capture_hint = if s.db.live.iter().any(|m| m.imported) {
                     if prefs.auto_capture {
-                        "Zeron sync + other local logs".into()
+                        "Usage helper + local logs".into()
                     } else {
-                        "Zeron sync only".into()
+                        "Usage helper only".into()
                     }
                 } else if s.active_agents > 0 {
                     let noun = if s.active_agents == 1 {
@@ -1346,184 +2335,393 @@ impl Canvas<'_> {
                 } else {
                     "Claude, Codex, Gemini, OpenCode…".to_string()
                 };
-                for (y, title, hint, hover, t, action) in [
+
+                // Rows 0, 1, 3: Toggle rows with clean stacked title + subtitle
+                for (row_idx, title, hint, hover, t, action) in [
                     (
-                        271.0,
+                        0,
+                        "Minimal view",
+                        "Compact icon, ring and value only",
+                        a.minimal_hover.value,
+                        a.minimal_t.value,
+                        Action::Minimal,
+                    ),
+                    (
+                        1,
+                        "Hover details",
+                        "Token breakdown & 7-day trend",
+                        a.verbose_hover.value,
+                        a.verbose_t.value,
+                        Action::Verbose,
+                    ),
+                    (
+                        3,
                         "Auto-capture",
                         capture_hint.as_str(),
                         a.capture_hover.value,
                         a.auto_capture_t.value,
                         Action::AutoCapture,
                     ),
-                    (
-                        301.0,
-                        "Minimal view",
-                        "Icons and usage only",
-                        a.minimal_hover.value,
-                        a.minimal_t.value,
-                        Action::Minimal,
-                    ),
-                    (
-                        331.0,
-                        "Details",
-                        "Show token breakdown on hover",
-                        a.verbose_hover.value,
-                        a.verbose_t.value,
-                        Action::Verbose,
-                    ),
                 ] {
-                    let area = rect(ox + 14.0, oy + y - 14.0, 332.0, 28.0);
-                    if hover > 0.01 {
-                        rounded_a(area, 9.0, 0x25272e, alpha * hover);
-                    }
-                    left_a(title, ox + 20.0, oy + y, 12.0, WHITE, alpha, 85.0);
-                    left_a(hint, ox + 110.0, oy + y, 11.0, MUTE, alpha, 190.0);
-                    toggle_switch(ox + 306.0, oy + y - 9.0, t, alpha);
+                    let r = pref_row_rect(row_idx);
+                    let area = rect(
+                        ox + r.origin.x,
+                        oy + r.origin.y,
+                        r.size.width,
+                        r.size.height,
+                    );
+                    let hi = rect(
+                        area.origin.x + 3.0,
+                        area.origin.y + 2.0,
+                        area.size.width - 6.0,
+                        area.size.height - 4.0,
+                    );
+                    row_hover_a(hi, 9.0, hover, alpha);
+                    let cy = area.origin.y + area.size.height * 0.5;
+                    text_w(
+                        title,
+                        ox + 30.0,
+                        cy - 6.5,
+                        12.5,
+                        W_MEDIUM,
+                        TEXT,
+                        alpha,
+                        0.0,
+                        270.0,
+                        false,
+                    );
+                    text_w(
+                        hint,
+                        ox + 30.0,
+                        cy + 7.5,
+                        10.5,
+                        W_REGULAR,
+                        MUTE,
+                        alpha,
+                        0.0,
+                        276.0,
+                        false,
+                    );
+                    toggle_switch(ox + 332.0, cy - 10.0, t, alpha);
                     if interactive {
                         self.hit(area, action);
                     }
                 }
-                let cur_hov = a.currency_hover.value.clamp(0.0, 1.0);
-                if cur_hov > 0.01 {
-                    rounded_a(
-                        rect(ox + 14.0, oy + 349.0, 198.0, 30.0),
-                        9.0,
-                        0x25272e,
-                        alpha * cur_hov,
+
+                // Row 2: Usage source with inline Live | Manual segmented pill
+                {
+                    let r = pref_row_rect(2);
+                    let cy = oy + r.origin.y + r.size.height * 0.5;
+                    text_w(
+                        "Usage source",
+                        ox + 30.0,
+                        cy - 6.5,
+                        12.5,
+                        W_MEDIUM,
+                        TEXT,
+                        alpha,
+                        0.0,
+                        196.0,
+                        false,
+                    );
+                    text_w(
+                        if prefs.source == Source::Live {
+                            "Automatic local agent feeds"
+                        } else {
+                            "Manual usage & spend entries"
+                        },
+                        ox + 30.0,
+                        cy + 7.5,
+                        10.5,
+                        W_REGULAR,
+                        MUTE,
+                        alpha,
+                        0.0,
+                        204.0,
+                        false,
+                    );
+                    self.segmented(
+                        rect(ox + 244.0, cy - 13.0, 124.0, 26.0),
+                        &["Live", "Manual"],
+                        a.seg_pos[1].value,
+                        11.5,
+                        alpha,
+                        interactive,
+                        |i| Action::Select(1, i),
                     );
                 }
-                let cur = prefs.currency();
-                let cur_label = format!("Currency    {} {}  ▾", cur.symbol().trim(), cur.code());
-                left_a(&cur_label, ox + 20.0, oy + 364.0, 12.0, WHITE, alpha, 192.0);
-                if interactive {
-                    self.hit(rect(ox + 14.0, oy + 348.0, 200.0, 33.0), Action::Currency);
-                }
-                right_a(
-                    "Quit TokenRail",
-                    ox + 340.0,
-                    oy + 364.0,
-                    12.0,
-                    DIM,
-                    alpha,
-                    115.0,
-                );
-                if interactive {
-                    self.hit(rect(ox + 222.0, oy + 348.0, 121.0, 33.0), Action::Quit);
+
+                // Row 4: Currency picker dropdown pill
+                {
+                    let r = pref_row_rect(4);
+                    let area = rect(
+                        ox + r.origin.x,
+                        oy + r.origin.y,
+                        r.size.width,
+                        r.size.height,
+                    );
+                    let cur_hov = a.currency_hover.value.clamp(0.0, 1.0);
+                    let hi = rect(
+                        area.origin.x + 3.0,
+                        area.origin.y + 2.0,
+                        area.size.width - 6.0,
+                        area.size.height - 4.0,
+                    );
+                    row_hover_a(hi, 9.0, cur_hov, alpha);
+                    let cy = area.origin.y + area.size.height * 0.5;
+                    text_w(
+                        "Currency",
+                        ox + 30.0,
+                        cy,
+                        12.5,
+                        W_MEDIUM,
+                        TEXT,
+                        alpha,
+                        0.0,
+                        160.0,
+                        false,
+                    );
+                    let pill = rect(ox + 276.0, cy - 12.5, 92.0, 25.0);
+                    pill_btn_a(pill, 7.5, cur_hov, alpha);
+                    text_w(
+                        &format!("{} {}", cur.symbol().trim(), cur.code()),
+                        pill.origin.x + 11.0,
+                        cy,
+                        11.5,
+                        W_MEDIUM,
+                        TEXT,
+                        alpha,
+                        0.0,
+                        60.0,
+                        true,
+                    );
+                    down_chevron_glyph(pill.origin.x + 78.0, cy, DIM, alpha);
+                    if interactive {
+                        self.hit(area, Action::Currency);
+                    }
                 }
 
+                // Bottom utility strip: Update status pill + Quit button
                 if s.error.is_empty() {
                     let upd_hov = a.update_hover.value.clamp(0.0, 1.0);
-                    let row_rect = rect(ox + 16.0, oy + 382.0, 328.0, 30.0);
+                    let upd_r = rect(
+                        ox + UPDATE_PILL_RECT.origin.x,
+                        oy + UPDATE_PILL_RECT.origin.y,
+                        UPDATE_PILL_RECT.size.width,
+                        UPDATE_PILL_RECT.size.height,
+                    );
+                    let upd_cy = upd_r.origin.y + upd_r.size.height * 0.5;
                     let ver = Version::current();
                     match update {
                         UpdateState::Available(rel) => {
-                            let bg = lerp_color(0x0f211c, 0x16322a, upd_hov);
-                            rounded_a(row_rect, 9.0, bg, alpha);
-                            left_a(
-                                "Update available",
-                                ox + 26.0,
-                                oy + 397.0,
-                                12.0,
+                            let bg = lerp_color(
+                                Color(0x0f2520, 0xd8f5ec),
+                                Color(0x163830, 0xbdecd9),
+                                upd_hov,
+                            );
+                            rounded_a(upd_r, 9.0, bg, alpha);
+                            rounded_stroke_a(upd_r, 9.0, MINT, alpha * 0.35, 1.0);
+                            text_w(
+                                "Update ready",
+                                upd_r.origin.x + 11.0,
+                                upd_cy,
+                                11.5,
+                                W_SEMIBOLD,
                                 MINT,
                                 alpha,
-                                150.0,
+                                0.0,
+                                110.0,
+                                false,
                             );
-                            right_a(
-                                &format!("Install {}  ↓", rel.tag),
-                                ox + 334.0,
-                                oy + 397.0,
-                                12.0,
-                                WHITE,
+                            text_w(
+                                &format!("Install {} ↓", rel.tag),
+                                upd_r.origin.x + upd_r.size.width - 11.0,
+                                upd_cy,
+                                11.5,
+                                W_MEDIUM,
+                                TEXT,
                                 alpha,
-                                150.0,
+                                1.0,
+                                130.0,
+                                false,
                             );
                         }
                         UpdateState::Installing(msg) => {
-                            rounded_a(row_rect, 9.0, 0x131518, alpha);
-                            mid_a(msg, ox + 180.0, oy + 397.0, 12.0, MINT, alpha, 310.0);
-                        }
-                        UpdateState::ReadyToRelaunch(_) => {
-                            rounded_a(row_rect, 9.0, 0x0f211c, alpha);
-                            mid_a(
-                                "Relaunching…",
-                                ox + 180.0,
-                                oy + 397.0,
-                                12.0,
+                            pill_btn_a(upd_r, 9.0, 0.0, alpha);
+                            text_w(
+                                msg,
+                                upd_r.origin.x + upd_r.size.width * 0.5,
+                                upd_cy,
+                                11.5,
+                                W_MEDIUM,
                                 MINT,
                                 alpha,
-                                310.0,
+                                0.5,
+                                upd_r.size.width - 16.0,
+                                false,
+                            );
+                        }
+                        UpdateState::ReadyToRelaunch(_) => {
+                            rounded_a(upd_r, 9.0, Color(0x0f2520, 0xd8f5ec), alpha);
+                            text_w(
+                                "Relaunching…",
+                                upd_r.origin.x + upd_r.size.width * 0.5,
+                                upd_cy,
+                                11.5,
+                                W_MEDIUM,
+                                MINT,
+                                alpha,
+                                0.5,
+                                upd_r.size.width - 16.0,
+                                false,
                             );
                         }
                         UpdateState::Checking => {
-                            left_a(
+                            pill_btn_a(upd_r, 9.0, 0.0, alpha);
+                            text_w(
                                 &format!("v{ver}"),
-                                ox + 20.0,
-                                oy + 397.0,
+                                upd_r.origin.x + 11.0,
+                                upd_cy,
                                 11.0,
+                                W_MEDIUM,
                                 MUTE,
                                 alpha,
-                                120.0,
+                                0.0,
+                                70.0,
+                                true,
                             );
-                            right_a(
-                                "Checking for updates…",
-                                ox + 340.0,
-                                oy + 397.0,
+                            text_w(
+                                "Checking…",
+                                upd_r.origin.x + upd_r.size.width - 11.0,
+                                upd_cy,
                                 11.0,
+                                W_REGULAR,
                                 DIM,
                                 alpha,
-                                180.0,
+                                1.0,
+                                140.0,
+                                false,
                             );
                         }
                         UpdateState::UpToDate => {
-                            if upd_hov > 0.01 {
-                                rounded_a(row_rect, 9.0, 0x25272e, alpha * upd_hov);
-                            }
-                            left_a(
-                                &format!("v{ver}  ·  Up to date"),
-                                ox + 20.0,
-                                oy + 397.0,
+                            pill_btn_a(upd_r, 9.0, upd_hov, alpha);
+                            text_w(
+                                &format!("v{ver} · Up to date"),
+                                upd_r.origin.x + 11.0,
+                                upd_cy,
                                 11.0,
+                                W_REGULAR,
                                 MUTE,
                                 alpha,
-                                200.0,
+                                0.0,
+                                170.0,
+                                true,
                             );
-                            let fg = lerp_color(DIM, WHITE, upd_hov);
-                            right_a("Check", ox + 340.0, oy + 397.0, 11.0, fg, alpha, 80.0);
+                            text_w(
+                                "Check",
+                                upd_r.origin.x + upd_r.size.width - 11.0,
+                                upd_cy,
+                                11.0,
+                                W_MEDIUM,
+                                lerp_color(DIM, TEXT, upd_hov),
+                                alpha,
+                                1.0,
+                                70.0,
+                                false,
+                            );
                         }
                         UpdateState::Idle => {
-                            if upd_hov > 0.01 {
-                                rounded_a(row_rect, 9.0, 0x25272e, alpha * upd_hov);
-                            }
-                            left_a(
+                            pill_btn_a(upd_r, 9.0, upd_hov, alpha);
+                            text_w(
                                 &format!("v{ver}"),
-                                ox + 20.0,
-                                oy + 397.0,
+                                upd_r.origin.x + 11.0,
+                                upd_cy,
                                 11.0,
+                                W_MEDIUM,
                                 MUTE,
                                 alpha,
-                                120.0,
+                                0.0,
+                                70.0,
+                                true,
                             );
-                            let fg = lerp_color(DIM, WHITE, upd_hov);
-                            right_a(
+                            text_w(
                                 "Check for updates",
-                                ox + 340.0,
-                                oy + 397.0,
+                                upd_r.origin.x + upd_r.size.width - 11.0,
+                                upd_cy,
                                 11.0,
-                                fg,
+                                W_MEDIUM,
+                                lerp_color(DIM, TEXT, upd_hov),
                                 alpha,
-                                160.0,
+                                1.0,
+                                156.0,
+                                false,
                             );
                         }
                         UpdateState::Failed(err) => {
-                            if upd_hov > 0.01 {
-                                rounded_a(row_rect, 9.0, 0x25272e, alpha * upd_hov);
-                            }
-                            left_a(err, ox + 20.0, oy + 397.0, 11.0, RED, alpha, 255.0);
-                            right_a("Retry", ox + 340.0, oy + 397.0, 11.0, WHITE, alpha, 60.0);
+                            pill_btn_a(upd_r, 9.0, upd_hov, alpha);
+                            text_w(
+                                err,
+                                upd_r.origin.x + 11.0,
+                                upd_cy,
+                                11.0,
+                                W_REGULAR,
+                                RED,
+                                alpha,
+                                0.0,
+                                196.0,
+                                false,
+                            );
+                            text_w(
+                                "Retry",
+                                upd_r.origin.x + upd_r.size.width - 11.0,
+                                upd_cy,
+                                11.0,
+                                W_MEDIUM,
+                                TEXT,
+                                alpha,
+                                1.0,
+                                46.0,
+                                false,
+                            );
                         }
                     }
                     if interactive {
-                        self.hit(rect(ox + 14.0, oy + 378.0, 332.0, 32.0), Action::Update);
+                        self.hit(upd_r, Action::Update);
+                    }
+
+                    // Quit button — separated cleanly with subtle destructive hover feedback
+                    let q_hov = a.quit_hover.value.clamp(0.0, 1.0);
+                    let quit_r = rect(
+                        ox + QUIT_BTN_RECT.origin.x,
+                        oy + QUIT_BTN_RECT.origin.y,
+                        QUIT_BTN_RECT.size.width,
+                        QUIT_BTN_RECT.size.height,
+                    );
+                    if q_hov > 0.01 {
+                        rounded_a(
+                            quit_r,
+                            9.0,
+                            RED,
+                            alpha * q_hov * if light { 0.12 } else { 0.18 },
+                        );
+                        rounded_stroke_a(quit_r, 9.0, RED, alpha * q_hov * 0.42, 1.0);
+                    } else {
+                        pill_btn_a(quit_r, 9.0, 0.0, alpha);
+                    }
+                    text_w(
+                        "Quit",
+                        quit_r.origin.x + quit_r.size.width * 0.5,
+                        quit_r.origin.y + quit_r.size.height * 0.5,
+                        11.5,
+                        W_MEDIUM,
+                        lerp_color(DIM, RED, q_hov),
+                        alpha,
+                        0.5,
+                        quit_r.size.width - 12.0,
+                        false,
+                    );
+                    if interactive {
+                        self.hit(quit_r, Action::Quit);
                     }
                 }
             }
@@ -1531,43 +2729,167 @@ impl Canvas<'_> {
             Screen::Costs => self.paint_costs(s, a, ox, oy, alpha, interactive),
             Screen::Edit(index) => {
                 let safe_index = index.filter(|&i| i < s.db.models().len());
-                for (i, (label, _)) in s.editor(safe_index).iter().enumerate() {
-                    let y = oy + 86.0 + i as f64 * 30.0;
-                    left_a(label, ox + 20.0, y, 12.0, DIM, alpha, 144.0);
-                    rounded_a(
-                        rect(ox + 162.0, y - 13.0, 178.0, 26.0),
-                        7.0,
-                        0x1b1c1f,
-                        alpha,
-                    )
-                }
-                if safe_index.is_some() {
-                    left_a(
-                        if s.confirm {
-                            "Click again to remove usage"
-                        } else {
-                            "Remove model"
-                        },
-                        ox + 20.0,
-                        oy + 374.0,
+                let manual = prefs.source == Source::Manual;
+                let has_name = safe_index.is_none();
+                let layout = edit_layout(has_name, manual);
+                let labels = s.editor(safe_index);
+
+                let draw_card = |r: NSRect| {
+                    card_a(
+                        rect(
+                            ox + r.origin.x,
+                            oy + r.origin.y,
+                            r.size.width,
+                            r.size.height,
+                        ),
                         12.0,
-                        RED,
                         alpha,
-                        290.0,
                     );
+                };
+                draw_card(layout.card1);
+                draw_card(layout.card2);
+                if let Some(c3) = layout.card3 {
+                    draw_card(c3);
+                }
+                if has_name {
+                    inset_line_a(ox + 30.0, oy + 137.0, 336.0, alpha);
+                }
+                text_w(
+                    "Rates per 1M tokens",
+                    ox + 30.0,
+                    oy + layout.card2.origin.y + 13.0,
+                    11.0,
+                    W_SEMIBOLD,
+                    DIM,
+                    alpha,
+                    0.0,
+                    220.0,
+                    false,
+                );
+                if let Some(c3) = layout.card3 {
+                    text_w(
+                        "Today's usage",
+                        ox + 30.0,
+                        oy + c3.origin.y + 13.0,
+                        11.0,
+                        W_SEMIBOLD,
+                        DIM,
+                        alpha,
+                        0.0,
+                        220.0,
+                        false,
+                    );
+                }
+
+                // Shortened field headings inside grouped cards
+                for ((label, _), well) in labels.iter().zip(&layout.fields) {
+                    let short = match *label {
+                        "Input / 1M" => "Input",
+                        "Output / 1M" => "Output",
+                        "Cache read / 1M" => "Cache read",
+                        "Cache write / 1M" => "Cache write",
+                        "Input today" => "Input",
+                        "Output today" => "Output",
+                        "Extra spend today" => "Extra spend",
+                        other => other,
+                    };
+                    let wr = rect(
+                        ox + well.origin.x,
+                        oy + well.origin.y,
+                        well.size.width,
+                        well.size.height,
+                    );
+                    text_w(
+                        short,
+                        wr.origin.x + 2.0,
+                        wr.origin.y - 9.0,
+                        10.5,
+                        W_MEDIUM,
+                        DIM,
+                        alpha,
+                        0.0,
+                        wr.size.width - 2.0,
+                        false,
+                    );
+                    rounded_a(
+                        wr,
+                        6.5,
+                        Color(0x000000, 0xffffff),
+                        alpha * if light { 0.88 } else { 0.30 },
+                    );
+                    rounded_stroke_a(
+                        wr,
+                        6.5,
+                        Color(0xffffff, 0x151922),
+                        alpha * if light { 0.14 } else { 0.12 },
+                        1.0,
+                    );
+                }
+
+                if let Some(rm) = layout.remove_rect {
+                    let r = rect(
+                        ox + rm.origin.x,
+                        oy + rm.origin.y,
+                        rm.size.width,
+                        rm.size.height,
+                    );
+                    let hov = a.remove_hover.value.clamp(0.0, 1.0);
+                    if s.confirm {
+                        rounded_a(r, 9.0, RED, alpha * (0.86 + 0.14 * hov));
+                        text_w(
+                            "Click again to remove",
+                            r.origin.x + r.size.width * 0.5,
+                            r.origin.y + r.size.height * 0.5,
+                            12.0,
+                            W_SEMIBOLD,
+                            Color(0xffffff, 0xffffff),
+                            alpha,
+                            0.5,
+                            r.size.width - 14.0,
+                            false,
+                        );
+                    } else {
+                        rounded_a(
+                            r,
+                            9.0,
+                            RED,
+                            alpha
+                                * if light {
+                                    0.08 + 0.08 * hov
+                                } else {
+                                    0.12 + 0.10 * hov
+                                },
+                        );
+                        rounded_stroke_a(r, 9.0, RED, alpha * (0.28 + 0.22 * hov), 1.0);
+                        text_w(
+                            "Remove model",
+                            r.origin.x + r.size.width * 0.5,
+                            r.origin.y + r.size.height * 0.5,
+                            12.0,
+                            W_MEDIUM,
+                            RED,
+                            alpha,
+                            0.5,
+                            r.size.width - 14.0,
+                            false,
+                        );
+                    }
                     if interactive {
-                        self.hit(rect(ox + 16.0, oy + 362.0, 250.0, 24.0), Action::Remove);
+                        self.hit(r, Action::Remove);
                     }
                 }
                 if s.error.is_empty() {
-                    left_a(
-                        "A zero spend limit uses the daily token limit.",
-                        ox + 20.0,
-                        oy + 401.0,
-                        12.0,
-                        DIM,
+                    text_w(
+                        "Set spend limit to 0 to use the daily token limit.",
+                        ox + 18.0,
+                        oy + layout.hint_y,
+                        11.0,
+                        W_REGULAR,
+                        MUTE,
                         alpha,
-                        320.0,
+                        0.0,
+                        358.0,
+                        false,
                     );
                 }
             }
@@ -1586,44 +2908,110 @@ impl Canvas<'_> {
     ) {
         let models = s.db.models();
         let shown = s.rail_visible().count();
-        left_a(
-            "Show on rail",
-            ox + 20.0,
-            oy + 85.0,
-            13.0,
-            WHITE,
+        let light = is_light();
+
+        // Top section header: title + 8-slot orb-gradient capacity meter + Add pill
+        text_w(
+            "Rail visibility",
+            ox + 18.0,
+            oy + 109.0,
+            12.5,
+            W_SEMIBOLD,
+            TEXT,
             alpha,
-            180.0,
+            0.0,
+            140.0,
+            false,
         );
-        right_a(
-            &format!("{shown} of {MAX_RAIL} shown"),
-            ox + 340.0,
-            oy + 85.0,
-            12.0,
+        for slot in 0..MAX_RAIL {
+            let dot_x = ox + 210.0 + slot as f64 * 8.0;
+            let filled = slot < shown;
+            let col = if filled {
+                meter_color(slot as f64 / (MAX_RAIL - 1) as f64)
+            } else {
+                GUIDE
+            };
+            circle_a(
+                dot_x,
+                oy + 109.0,
+                if filled { 2.5 } else { 1.9 },
+                col,
+                alpha * if filled { 0.95 } else { 0.34 },
+            );
+        }
+        text_w(
+            &format!("{shown}/{MAX_RAIL}"),
+            ox + 298.0,
+            oy + 109.0,
+            11.5,
+            W_MEDIUM,
             DIM,
             alpha,
-            128.0,
+            1.0,
+            34.0,
+            true,
         );
-        line_a(ox + 20.0, oy + 103.0, 320.0, alpha);
+
+        let add_r = rect(
+            ox + ADD_BTN_MODELS.origin.x,
+            oy + ADD_BTN_MODELS.origin.y,
+            ADD_BTN_MODELS.size.width,
+            ADD_BTN_MODELS.size.height,
+        );
+        pill_btn_a(add_r, 8.0, a.add_hover.value, alpha);
+        let add_cy = add_r.origin.y + add_r.size.height * 0.5;
+        let add_w = measure_w("Add", 12.0, W_MEDIUM);
+        let add_start = add_r.origin.x + (add_r.size.width - (8.0 + 5.0 + add_w)) * 0.5;
+        plus_glyph(add_start + 4.0, add_cy, ACCENT, alpha);
+        text_w(
+            "Add",
+            add_start + 13.0,
+            add_cy,
+            12.0,
+            W_MEDIUM,
+            TEXT,
+            alpha,
+            0.0,
+            40.0,
+            false,
+        );
+        if interactive {
+            self.hit(add_r, Action::Edit(None));
+        }
+
+        // Grouped models card
+        let card = rect(
+            ox + SETTINGS_PAD,
+            oy + 130.0,
+            SETTINGS_CONTENT_W,
+            MODEL_ROW_HEIGHT * COSTS_PER_PAGE as f64,
+        );
+        card_a(card, 13.0, alpha);
 
         if models.is_empty() {
-            mid_a(
-                "No models yet",
-                ox + 180.0,
-                oy + 200.0,
-                15.0,
-                WHITE,
+            text_w(
+                "No models tracked yet",
+                ox + anim::SETTINGS_WIDTH * 0.5,
+                oy + 240.0,
+                14.5,
+                W_SEMIBOLD,
+                TEXT,
                 alpha,
+                0.5,
                 320.0,
+                false,
             );
-            mid_a(
-                "Add a model in Token costs to get started.",
-                ox + 180.0,
-                oy + 225.0,
+            text_w(
+                "Use Claude, Codex or Gemini, or click + Add above.",
+                ox + anim::SETTINGS_WIDTH * 0.5,
+                oy + 264.0,
                 12.0,
+                W_REGULAR,
                 DIM,
                 alpha,
+                0.5,
                 320.0,
+                false,
             );
             return;
         }
@@ -1631,52 +3019,160 @@ impl Canvas<'_> {
         let page = a.page_swap.value.clamp(0.0, 1.0);
         let opacity = alpha * smoothstep(0.0, 1.0, page);
         let x = ox + a.page_dir * 8.0 * (1.0 - page);
+        let count = s.visible().len();
         for (slot, i) in s.visible().enumerate() {
             let m = &models[i];
             let y = oy + model_row_y(slot);
-            let hit = rect(
-                ox + 12.0,
-                y - MODEL_ROW_HEIGHT / 2.0,
-                336.0,
-                MODEL_ROW_HEIGHT,
+            if slot > 0 {
+                inset_line_a(ox + 30.0, y - MODEL_ROW_HEIGHT * 0.5, 336.0, opacity);
+            }
+            let row_top = y - MODEL_ROW_HEIGHT * 0.5;
+            let hi = rect(
+                ox + SETTINGS_PAD + 3.0,
+                row_top + 3.0,
+                SETTINGS_CONTENT_W - 6.0,
+                MODEL_ROW_HEIGHT - 6.0,
             );
             let hover = a.cost_row_hover[slot].value.clamp(0.0, 1.0);
-            rounded_a(hit, 10.0, 0x25272e, opacity * hover);
-            self.icons.draw(&m.name, x + 32.0, y, 20.0, opacity);
-            let (name, agent) = m.display_labels();
-            let label_y = if agent.is_empty() { y } else { y - 8.0 };
-            left_a(&name, x + 53.0, label_y, 13.0, WHITE, opacity, 192.0);
-            if !agent.is_empty() {
-                left_a(&agent, x + 53.0, y + 9.0, 11.0, DIM, opacity, 192.0);
-            }
-            let state = a.row_enabled[slot].value;
-            right_a(
-                if m.hidden { "Hidden" } else { "Shown" },
-                x + 296.0,
-                y,
-                11.0,
-                lerp_color(DIM, MINT, state),
-                opacity,
-                49.0,
+            row_hover_a(hi, 9.5, hover, opacity);
+
+            // Icon inside soft rounded badge
+            let badge_r = rect(x + 28.0, y - 15.0, 30.0, 30.0);
+            rounded_a(
+                badge_r,
+                9.0,
+                Color(0xffffff, 0x151922),
+                opacity * if light { 0.055 } else { 0.075 },
             );
-            toggle_switch(x + 306.0, y - 9.0, state, opacity);
+            self.icons.draw(&m.name, x + 43.0, y, 18.0, opacity);
+
+            let (name, agent) = m.display_labels();
+            let sub = if !agent.is_empty() {
+                agent
+            } else if m.daily > 0.0 {
+                format!("{}/day limit", s.db.settings.money(m.daily))
+            } else if m.token_cap > 0 {
+                format!("{} token cap", compact(m.token_cap))
+            } else {
+                "Custom model".into()
+            };
+            text_w(
+                &name,
+                x + 68.0,
+                y - 7.5,
+                13.0,
+                W_MEDIUM,
+                TEXT,
+                opacity,
+                0.0,
+                214.0,
+                false,
+            );
+            text_w(
+                &sub,
+                x + 68.0,
+                y + 8.5,
+                11.0,
+                W_REGULAR,
+                DIM,
+                opacity,
+                0.0,
+                214.0,
+                false,
+            );
+
+            // Quick Edit limits/rates button
+            let edit_hov = a.model_edit_hover[slot].value.clamp(0.0, 1.0);
+            let edit_cx = x + 307.0;
+            circle_a(
+                edit_cx,
+                y,
+                12.5,
+                Color(0xffffff, 0x151922),
+                opacity * (0.04 + 0.10 * edit_hov) * (0.45 + 0.55 * hover),
+            );
+            edit_glyph(
+                edit_cx,
+                y,
+                lerp_color(MUTE, TEXT, edit_hov.max(hover * 0.4)),
+                opacity * (0.55 + 0.45 * hover.max(edit_hov)),
+            );
+
+            // Visibility switch
+            let state = a.row_enabled[slot].value;
+            toggle_switch(x + 332.0, y - 10.0, state, opacity);
+
             if interactive {
-                self.hit(hit, Action::ToggleModel(i));
+                self.hit(
+                    rect(ox + 291.0, row_top, 32.0, MODEL_ROW_HEIGHT),
+                    Action::Edit(Some(i)),
+                );
+                self.hit(
+                    rect(ox + SETTINGS_PAD, row_top, 275.0, MODEL_ROW_HEIGHT),
+                    Action::ToggleModel(i),
+                );
+                self.hit(
+                    rect(ox + 323.0, row_top, 57.0, MODEL_ROW_HEIGHT),
+                    Action::ToggleModel(i),
+                );
             }
         }
-        line_a(ox + 20.0, oy + 350.0, 320.0, alpha);
-        if s.costs_pages() > 1 {
-            self.pager(s, ox + 180.0, oy + 371.0, 110.0, alpha, interactive);
+        // Subtle empty slot rhythm when fewer than 5 rows on last page
+        if count < COSTS_PER_PAGE && s.costs_pages() > 1 {
+            inset_line_a(
+                ox + 30.0,
+                oy + 130.0 + count as f64 * MODEL_ROW_HEIGHT,
+                336.0,
+                opacity * 0.5,
+            );
         }
-        if s.error.is_empty() {
+
+        if s.costs_pages() > 1 && s.error.is_empty() {
+            self.pager(
+                s,
+                ox + anim::SETTINGS_WIDTH * 0.5,
+                oy + 422.0,
+                136.0,
+                alpha,
+                interactive,
+            );
+            let hint = if s.visible().any(|i| models[i].antigravity_model().is_some()) {
+                "Shown Antigravity modes share one row per model."
+            } else {
+                "Hidden models still count toward totals."
+            };
+            text_w(
+                hint,
+                ox + anim::SETTINGS_WIDTH * 0.5,
+                oy + 448.0,
+                10.5,
+                W_REGULAR,
+                MUTE,
+                alpha,
+                0.5,
+                356.0,
+                false,
+            );
+        } else if s.error.is_empty() {
             let hint = if s.visible().any(|i| models[i].antigravity_model().is_some()) {
                 "Shown Antigravity modes share one row per model."
             } else if shown == MAX_RAIL && models.len() > MAX_RAIL {
-                "Hide a model to make room for another."
+                "Hide a model to make room for another on the rail."
             } else {
-                "Hidden models still count toward your totals."
+                "Toggle switches to curate your rail · click sliders to edit."
             };
-            mid_a(hint, ox + 180.0, oy + 400.0, 12.0, DIM, alpha, 320.0);
+            text_w(
+                hint,
+                ox + anim::SETTINGS_WIDTH * 0.5,
+                oy + 424.0,
+                11.0,
+                W_REGULAR,
+                DIM,
+                alpha,
+                0.5,
+                356.0,
+                false,
+            );
         }
     }
 
@@ -1691,38 +3187,108 @@ impl Canvas<'_> {
     ) {
         let prefs = s.db.settings;
         let models = s.db.models();
+        let light = is_light();
         let detail_t = a.detail_t.value.clamp(0.0, 1.0);
         let summary_a = alpha * (1.0 - detail_t);
         let detail_a = alpha * detail_t;
 
-        left_a("Rail", ox + 20.0, oy + 78.0, 11.0, MUTE, alpha, 34.0);
-        let name_x = 58.0;
-        left_a("Model", ox + name_x, oy + 78.0, 11.0, MUTE, alpha, 78.0);
-        let columns = [ox + 214.0, ox + 277.0, ox + 340.0];
+        // Top control row: Overview | Rates switcher + Add model button
+        self.segmented(
+            rect(ox + SETTINGS_PAD, oy + 95.0, 172.0, 28.0),
+            &["Overview", "Rates"],
+            detail_t,
+            11.5,
+            alpha,
+            interactive,
+            |i| Action::SetDetail(i == 1),
+        );
+
+        let add_r = rect(
+            ox + ADD_BTN_COSTS.origin.x,
+            oy + ADD_BTN_COSTS.origin.y,
+            ADD_BTN_COSTS.size.width,
+            ADD_BTN_COSTS.size.height,
+        );
+        pill_btn_a(add_r, 8.5, a.add_hover.value, alpha);
+        let add_cy = add_r.origin.y + add_r.size.height * 0.5;
+        let add_w = measure_w("Add model", 11.5, W_MEDIUM);
+        let add_start = add_r.origin.x + (add_r.size.width - (8.0 + 5.0 + add_w)) * 0.5;
+        plus_glyph(add_start + 4.0, add_cy, ACCENT, alpha);
+        text_w(
+            "Add model",
+            add_start + 13.0,
+            add_cy,
+            11.5,
+            W_MEDIUM,
+            TEXT,
+            alpha,
+            0.0,
+            68.0,
+            false,
+        );
+        if interactive {
+            self.hit(add_r, Action::Edit(None));
+        }
+
+        // Main table card
+        let table_r = rect(ox + SETTINGS_PAD, oy + 131.0, SETTINGS_CONTENT_W, 232.0);
+        card_a(table_r, 13.0, alpha);
+
+        // Table header strip
+        let head_y = oy + 144.0;
+        let columns = [ox + 234.0, ox + 314.0, ox + 370.0];
+        let col_widths = [50.0, 74.0, 52.0];
+        text_w(
+            "MODEL",
+            ox + 28.0,
+            head_y,
+            10.0,
+            W_SEMIBOLD,
+            MUTE,
+            alpha,
+            0.0,
+            100.0,
+            false,
+        );
         if summary_a > 0.004 {
-            for (label, x) in ["Used", "Spent", "Left"].iter().zip(columns) {
-                right_a(label, x, oy + 78.0, 11.0, MUTE, summary_a, 58.0)
+            for ((label, x), w) in ["USED", "SPENT", "LEFT"]
+                .iter()
+                .zip(columns)
+                .zip(col_widths)
+            {
+                text_w(
+                    label, x, head_y, 10.0, W_SEMIBOLD, MUTE, summary_a, 1.0, w, false,
+                );
             }
         }
         if detail_a > 0.004 {
-            for (label, x) in [
+            for ((label, x), w) in [
                 if models
                     .iter()
                     .any(|m| m.summary(s.day, prefs.period).managed)
                 {
-                    "New"
+                    "NEW"
                 } else {
-                    "Tokens"
+                    "TOKENS"
                 },
-                "In / 1M",
-                "Out / 1M",
+                "IN / 1M",
+                "OUT / 1M",
             ]
             .iter()
             .zip(columns)
+            .zip(col_widths)
             {
-                right_a(label, x, oy + 78.0, 11.0, MUTE, detail_a, 58.0)
+                text_w(
+                    label, x, head_y, 10.0, W_SEMIBOLD, MUTE, detail_a, 1.0, w, false,
+                );
             }
         }
+        inset_line_a(
+            ox + SETTINGS_PAD + 1.0,
+            oy + 157.0,
+            SETTINGS_CONTENT_W - 2.0,
+            alpha,
+        );
 
         let mut total = Summary::default();
         let mut token_only = false;
@@ -1753,27 +3319,62 @@ impl Canvas<'_> {
             let m = &models[i];
             let sum = m.summary(s.day, prefs.period);
             let y = oy + cost_row_y(slot);
-            let row_hov = a.cost_row_hover[slot].value.clamp(0.0, 1.0);
-            if row_hov > 0.01 {
-                rounded_a(
-                    rect(ox + 12.0, y - 13.0, 336.0, 26.0),
-                    9.0,
-                    0x25272e,
-                    row_alpha * row_hov,
+            if slot > 0 {
+                inset_line_a(
+                    ox + 28.0,
+                    y - COST_ROW_HEIGHT * 0.5,
+                    340.0,
+                    row_alpha * 0.65,
                 );
             }
-            toggle_switch(
-                ox + 16.0 + row_dx,
-                y - 9.0,
-                a.row_enabled[slot].value,
+            let row_hov = a.cost_row_hover[slot].value.clamp(0.0, 1.0);
+            row_hover_a(
+                rect(
+                    ox + SETTINGS_PAD + 3.0,
+                    y - COST_ROW_HEIGHT * 0.5 + 2.0,
+                    SETTINGS_CONTENT_W - 6.0,
+                    COST_ROW_HEIGHT - 4.0,
+                ),
+                8.0,
+                row_hov,
                 row_alpha,
+            );
+
+            // Compact icon + rail visibility status dot (click toggles rail visibility)
+            let enabled_t = a.row_enabled[slot].value.clamp(0.0, 1.0);
+            self.icons.draw(
+                &m.name,
+                ox + 32.0 + row_dx,
+                y,
+                15.0,
+                row_alpha * (0.38 + 0.62 * enabled_t),
+            );
+            circle_a(
+                ox + 40.5 + row_dx,
+                y + 6.0,
+                3.4,
+                Color(0x1e2027, 0xf6f8fb),
+                row_alpha,
+            );
+            circle_a(
+                ox + 40.5 + row_dx,
+                y + 6.0,
+                2.4,
+                lerp_color(MUTE, ACCENT, enabled_t),
+                row_alpha * (0.40 + 0.60 * enabled_t),
             );
             if interactive {
                 self.hit(
-                    rect(ox + 12.0, y - COST_ROW_HEIGHT / 2.0, 42.0, COST_ROW_HEIGHT),
+                    rect(
+                        ox + SETTINGS_PAD,
+                        y - COST_ROW_HEIGHT * 0.5,
+                        32.0,
+                        COST_ROW_HEIGHT,
+                    ),
                     Action::ToggleModel(i),
                 );
             }
+
             let (mut label, source) = m.display_labels();
             if let Some((_, mode)) = source.split_once(" · ") {
                 label = format!(
@@ -1781,27 +3382,44 @@ impl Canvas<'_> {
                     label.split_whitespace().next_back().unwrap_or(&label)
                 );
             }
-            left_a(
+            text_w(
                 &label,
-                ox + name_x + row_dx,
+                ox + 49.0 + row_dx,
                 y,
-                11.0,
-                WHITE,
+                12.0,
+                W_MEDIUM,
+                TEXT,
                 row_alpha,
-                135.0 - name_x,
+                0.0,
+                103.0,
+                false,
             );
-            sparkline_bars(
-                ox + 139.0 + row_dx,
-                y + 6.0,
-                m.sparkline(s.day),
-                provider(&m.name).1,
-                row_alpha,
-            );
+            sparkline_bars(ox + 156.0 + row_dx, y + 6.0, m.sparkline(s.day), row_alpha);
 
             if summary_a > 0.004 {
                 let values = [sum.percent(), prefs.money(sum.spent), sum.left(prefs)];
-                for (value, x) in values.iter().zip(columns) {
-                    right_a(value, x + row_dx, y, 12.0, WHITE, summary_a * page_t, 58.0)
+                for (col_idx, ((value, x), w)) in
+                    values.iter().zip(columns).zip(col_widths).enumerate()
+                {
+                    let c = if value == "—" {
+                        MUTE
+                    } else if col_idx == 0 {
+                        TEXT
+                    } else {
+                        lerp_color(DIM, TEXT, 0.7)
+                    };
+                    text_w(
+                        value,
+                        x + row_dx,
+                        y,
+                        11.5,
+                        if col_idx == 0 { W_MEDIUM } else { W_REGULAR },
+                        c,
+                        summary_a * page_t,
+                        1.0,
+                        w,
+                        true,
+                    );
                 }
             }
             if detail_a > 0.004 {
@@ -1810,45 +3428,64 @@ impl Canvas<'_> {
                     m.rates[0].to_string(),
                     m.rates[1].to_string(),
                 ];
-                for (value, x) in values.iter().zip(columns) {
-                    right_a(value, x + row_dx, y, 12.0, WHITE, detail_a * page_t, 58.0)
+                for ((value, x), w) in values.iter().zip(columns).zip(col_widths) {
+                    text_w(
+                        value,
+                        x + row_dx,
+                        y,
+                        11.5,
+                        W_REGULAR,
+                        TEXT,
+                        detail_a * page_t,
+                        1.0,
+                        w,
+                        true,
+                    );
                 }
             }
             if interactive {
                 self.hit(
-                    rect(
-                        ox + name_x - 4.0,
-                        y - COST_ROW_HEIGHT / 2.0,
-                        352.0 - name_x,
-                        COST_ROW_HEIGHT,
-                    ),
+                    rect(ox + 48.0, y - COST_ROW_HEIGHT * 0.5, 332.0, COST_ROW_HEIGHT),
                     Action::Edit(Some(i)),
                 );
             }
         }
 
         if models.is_empty() {
-            mid_a(
+            text_w(
                 "No models yet",
-                ox + 180.0,
-                oy + 137.0,
-                15.0,
-                WHITE,
+                ox + anim::SETTINGS_WIDTH * 0.5,
+                oy + 224.0,
+                14.0,
+                W_SEMIBOLD,
+                TEXT,
                 alpha,
-                310.0,
+                0.5,
+                320.0,
+                false,
             );
-            mid_a(
+            text_w(
                 "Use Claude, Codex, Gemini or click + Add model.",
-                ox + 180.0,
-                oy + 164.0,
-                12.0,
+                ox + anim::SETTINGS_WIDTH * 0.5,
+                oy + 247.0,
+                11.5,
+                W_REGULAR,
                 DIM,
                 alpha,
-                310.0,
+                0.5,
+                320.0,
+                false,
             );
         }
 
-        line_a(ox + 20.0, oy + 223.0, 320.0, alpha);
+        // Totals footer inside table card
+        inset_line_a(
+            ox + SETTINGS_PAD + 1.0,
+            oy + 329.0,
+            SETTINGS_CONTENT_W - 2.0,
+            alpha,
+        );
+        let tot_y = oy + 346.0;
         if detail_a > 0.004 {
             let split = if total.managed {
                 format!(
@@ -1874,34 +3511,59 @@ impl Canvas<'_> {
                     compact(total.cached)
                 )
             } else {
-                "Select a model to see its cache rates.".to_string()
+                "Click a model row to inspect or edit its cache rates.".to_string()
             };
-            left_a(&split, ox + 20.0, oy + 237.0, 11.5, DIM, detail_a, 320.0);
+            text_w(
+                &split,
+                ox + 28.0,
+                tot_y,
+                11.0,
+                W_MEDIUM,
+                DIM,
+                detail_a,
+                0.0,
+                344.0,
+                true,
+            );
         }
         if summary_a > 0.004 {
-            left_a(
+            text_w(
                 "Total",
-                ox + 20.0,
-                oy + 237.0,
-                14.0,
-                WHITE,
+                ox + 28.0,
+                tot_y,
+                12.5,
+                W_SEMIBOLD,
+                TEXT,
                 summary_a,
+                0.0,
                 100.0,
+                false,
             );
             let mixed = total.managed || token_only && money_only || models.is_empty();
             let mut values = [total.percent(), prefs.money(total.spent), total.left(prefs)];
             if mixed {
                 values[0] = "—".into();
-                values[2] = "—".into()
+                values[2] = "—".into();
             }
-            for (value, x) in values.iter().zip(columns) {
-                right_a(value, x, oy + 237.0, 13.0, WHITE, summary_a, 60.0)
+            for ((value, x), w) in values.iter().zip(columns).zip([50.0, 82.0, 54.0]) {
+                text_w(
+                    value,
+                    x,
+                    tot_y,
+                    12.0,
+                    W_SEMIBOLD,
+                    if value == "—" { MUTE } else { TEXT },
+                    summary_a,
+                    1.0,
+                    w,
+                    true,
+                );
             }
         }
 
-        // High-signal insight line: cache savings, daily burn pace, or local speed
+        // Insights & activity summary card
         let day_prog = storage::day_progress();
-        let (insight_text, insight_col) = if let Some(hit) = total.cache_hit_rate() {
+        let (insight_text, insight_col, tinted) = if let Some(hit) = total.cache_hit_rate() {
             let pct = (hit * 100.0).round() as u64;
             if total.cache_saved >= 0.005 {
                 let mut msg = format!("{pct}% cached · saved {}", prefs.money(total.cache_saved));
@@ -1912,9 +3574,9 @@ impl Canvas<'_> {
                 {
                     msg.push_str(&format!(" · Pace {}/d", prefs.money(pace)));
                 }
-                (msg, MINT)
+                (msg, MINT, Some(MINT))
             } else {
-                (format!("{pct}% prompt cache hit rate"), MINT)
+                (format!("{pct}% prompt cache hit rate"), MINT, Some(MINT))
             }
         } else if prefs.period == Period::Today
             && total.budget > 0.0
@@ -1928,60 +3590,49 @@ impl Canvas<'_> {
                     prefs.money(total.budget)
                 ),
                 AMBER,
+                Some(AMBER),
             )
         } else if let Some(tps) = total.tok_per_sec() {
-            (format!("Local inference speed: {tps:.0} tok/s"), MINT)
+            (
+                format!("Local inference speed: {tps:.0} tok/s"),
+                MINT,
+                Some(MINT),
+            )
         } else {
             let fallback = match prefs.source {
                 Source::Live => "Auto-captures Claude, Codex, Gemini, OpenCode, Cline & Pi.",
-                Source::Manual => "Select a model to edit today's usage and rates.",
+                Source::Manual => "Click any model to edit today's usage and pricing.",
             };
-            (fallback.to_string(), DIM)
+            (fallback.to_string(), DIM, None)
         };
-        left_a(
+
+        let insight_r = rect(ox + SETTINGS_PAD, oy + 371.0, SETTINGS_CONTENT_W, 48.0);
+        if let Some(tint) = tinted {
+            rounded_a(
+                insight_r,
+                11.0,
+                tint,
+                alpha * if light { 0.09 } else { 0.11 },
+            );
+            rounded_stroke_a(insight_r, 11.0, tint, alpha * 0.24, 1.0);
+        } else {
+            card_a(insight_r, 11.0, alpha);
+        }
+
+        text_w(
             &insight_text,
-            ox + 20.0,
-            oy + 268.0,
-            11.0,
+            ox + 28.0,
+            oy + 387.0,
+            11.5,
+            W_MEDIUM,
             insight_col,
             alpha,
-            320.0,
+            0.0,
+            340.0,
+            false,
         );
-        line_a(ox + 20.0, oy + 291.0, 320.0, alpha);
 
-        disclosure_chevron(ox + 24.0, oy + 314.0, detail_t, alpha);
-        left_a(
-            "Token usage and unit prices",
-            ox + 38.0,
-            oy + 314.0,
-            13.0,
-            WHITE,
-            alpha,
-            240.0,
-        );
-        if interactive {
-            self.hit(rect(ox + 15.0, oy + 292.0, 320.0, 43.0), Action::Detail);
-        }
-        line_a(ox + 20.0, oy + 337.0, 320.0, alpha);
-
-        left_a(
-            "+  Add model",
-            ox + 20.0,
-            oy + 360.0,
-            13.0,
-            WHITE,
-            alpha,
-            210.0,
-        );
-        if interactive {
-            self.hit(rect(ox + 15.0, oy + 340.0, 180.0, 40.0), Action::Edit(None));
-        }
-
-        if s.costs_pages() > 1 {
-            self.pager(s, ox + 294.0, oy + 360.0, 80.0, alpha, interactive)
-        }
-
-        if s.error.is_empty() && !models.is_empty() {
+        if !models.is_empty() {
             let tokens = compact(total.tokens);
             let mut footer = if total.managed {
                 format!("{} new · {tokens} total", compact(total.headline()))
@@ -2017,26 +3668,58 @@ impl Canvas<'_> {
                 let hover = a.cost_row_hover[slot].value;
                 if hover > 0.01 {
                     footer_alpha *= 1.0 - smoothstep(0.0, 0.5, hover);
-                    left_a(
-                        &models[i].name,
-                        ox + 20.0,
-                        oy + 396.0,
-                        11.0,
-                        WHITE,
+                    text_w(
+                        &format!("{}  ·  Click to edit", models[i].name),
+                        ox + 28.0,
+                        oy + 405.0,
+                        10.5,
+                        W_MEDIUM,
+                        TEXT,
                         alpha * smoothstep(0.5, 1.0, hover),
-                        320.0,
+                        0.0,
+                        340.0,
+                        false,
                     );
                 }
             }
-            left_a(
+            text_w(
                 &footer,
-                ox + 20.0,
-                oy + 396.0,
-                11.0,
+                ox + 28.0,
+                oy + 405.0,
+                10.5,
+                W_REGULAR,
                 DIM,
                 footer_alpha,
-                320.0,
+                0.0,
+                340.0,
+                true,
             );
+        }
+
+        if s.error.is_empty() {
+            if s.costs_pages() > 1 {
+                self.pager(
+                    s,
+                    ox + anim::SETTINGS_WIDTH * 0.5,
+                    oy + 441.0,
+                    136.0,
+                    alpha,
+                    interactive,
+                );
+            } else {
+                text_w(
+                    "Click a model to edit limits & rates · click icon to toggle rail.",
+                    ox + anim::SETTINGS_WIDTH * 0.5,
+                    oy + 441.0,
+                    10.5,
+                    W_REGULAR,
+                    MUTE,
+                    alpha,
+                    0.5,
+                    356.0,
+                    false,
+                );
+            }
         }
     }
 }
@@ -2044,6 +3727,81 @@ impl Canvas<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meter_follows_the_unfolding_strands_in_order() {
+        for (i, hue) in ORB_HUES.iter().enumerate() {
+            let stop = meter_color(i as f64 / 2.);
+            assert_eq!((stop.0, stop.1), (hue.0, hue.1));
+        }
+    }
+
+    #[test]
+    fn chart_stays_distinct_across_both_orb_gradients() {
+        // Check the glass over contrasting desktops, including intermediate colors.
+        let luminance = |rgb: u32| {
+            let channel = |shift: u32| {
+                let c = ((rgb >> shift) & 255) as f64 / 255.;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        };
+        let light = luminance(0xcdd3dc);
+        let dark = luminance(0x393b44);
+        for step in 0..=100 {
+            let color = meter_color(step as f64 / 100.);
+            assert!((luminance(color.0) + 0.05) / (dark + 0.05) >= 3.);
+            assert!((light + 0.05) / (luminance(color.1) + 0.05) >= 3.);
+        }
+    }
+
+    #[test]
+    fn dial_contrast_respects_solid_and_default_glass() {
+        let style = Appearance::default();
+        assert_eq!(dial_backing(style.opacity(), style.blur), 0.);
+        assert_eq!(dial_backing(1., 0), 0.);
+        for blur in [0, 40, 80, 100] {
+            let mut previous = 0.;
+            for transparency in 0..=80 {
+                let alpha = dial_backing(1. - transparency as f64 / 100., blur);
+                assert!((previous..=1.).contains(&alpha));
+                previous = alpha;
+            }
+        }
+        assert!(dial_backing(0.2, 0) > dial_backing(0.2, 80));
+    }
+
+    #[test]
+    fn edit_layout_matches_editor_fields_and_stays_inside_body() {
+        for source in [Source::Live, Source::Manual] {
+            let mut s = State::default();
+            s.db.settings.source = source;
+            s.db.models_mut().push(Model::new("Codex · demo".into()));
+            for idx in [None, Some(0)] {
+                let fields = s.editor(idx);
+                let layout = edit_layout(idx.is_none(), source == Source::Manual);
+                assert_eq!(layout.fields.len(), fields.len());
+                for (a_i, a) in layout.fields.iter().enumerate() {
+                    assert!(a.origin.y >= 84.0);
+                    assert!(a.origin.y + a.size.height <= FOOTER_DIVIDER_Y - 12.0);
+                    for b in &layout.fields[a_i + 1..] {
+                        let sep_x = a.origin.x + a.size.width <= b.origin.x
+                            || b.origin.x + b.size.width <= a.origin.x;
+                        let sep_y = a.origin.y + a.size.height <= b.origin.y
+                            || b.origin.y + b.size.height <= a.origin.y;
+                        assert!(sep_x || sep_y, "overlapping edit fields");
+                    }
+                }
+                if let Some(rm) = layout.remove_rect {
+                    assert!(rm.origin.y + rm.size.height <= FOOTER_DIVIDER_Y - 8.0);
+                }
+            }
+        }
+    }
 
     #[test]
     fn minimal_badges_identify_the_host_and_keep_the_model_icon() {

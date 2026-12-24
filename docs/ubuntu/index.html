@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download TokenRail for Ubuntu 24.04 — ARM64 and AMD64</title>
+  <meta name="description" content="Install TokenRail’s GTK desktop panel on Ubuntu 24.04. Download the .deb for AMD64 or ARM64, verify the checksum and connect local AI coding tools.">
+  <link rel="canonical" href="https://yessur3808.github.io/TokenRail/ubuntu/">
+  <meta name="robots" content="index,follow,max-image-preview:large,max-video-preview:-1">
+  <meta name="theme-color" content="#08090e">
+  <meta property="og:title" content="Download TokenRail for Ubuntu 24.04 — ARM64 and AMD64">
+  <meta property="og:description" content="Install TokenRail’s GTK desktop panel on Ubuntu 24.04. Download the .deb for AMD64 or ARM64, verify the checksum and connect local AI coding tools.">
+  <meta property="og:url" content="https://yessur3808.github.io/TokenRail/ubuntu/">
+  <meta property="og:site_name" content="TokenRail">
+  <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg">
+  <meta property="og:image:alt" content="TokenRail usage rings for several AI models in Minimal view on macOS">
+  <meta property="og:image:width" content="1920">
+  <meta property="og:image:height" content="1080">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebPage",
+  "name": "Download TokenRail for Ubuntu 24.04 — ARM64 and AMD64",
+  "description": "Install TokenRail’s GTK desktop panel on Ubuntu 24.04. Download the .deb for AMD64 or ARM64, verify the checksum and connect local AI coding tools.",
+  "url": "https://yessur3808.github.io/TokenRail/ubuntu/"
+}
+  </script>
+  <link rel="icon" href="../assets/TokenRail.svg">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="wrap">
+    <a class="brand" href="../"><img width="43" height="43" src="../assets/TokenRail.svg" alt="">TokenRail</a>
+    <nav aria-label="Main">
+      <a href="../demo/">Demo</a>
+      <a href="../#faq">FAQ</a>
+      <a class="github" href="https://github.com/yessur3808/TokenRail">GitHub ↗</a>
+    </nav>
+  </header>
+  <main class="wrap guide">
+    <h1>TokenRail for <span>Ubuntu.</span></h1>
+    <p>Track AI tokens and spending from a compact GTK panel. Both packages include the Rust command-line tools and run on Ubuntu 24.04 LTS.</p>
+    <div class="actions">
+      <a class="button primary" href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-ubuntu-amd64.deb">AMD64 .deb ↓</a>
+      <a class="button primary" href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-ubuntu-arm64.deb">ARM64 .deb ↓</a>
+    </div>
+    <h2>Choose your package</h2>
+    <p>Run <code>dpkg --print-architecture</code> in Terminal. Choose AMD64 for <code>amd64</code> (Intel or AMD) and ARM64 for <code>arm64</code>. Save the package and its matching <a href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-ubuntu-amd64.deb.sha256">AMD64 checksum</a> or <a href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-ubuntu-arm64.deb.sha256">ARM64 checksum</a> together.</p>
+    <h2>Verify and install</h2>
+    <p>In that folder, run the following commands. APT installs the desktop dependencies after the checksum passes.</p>
+    <pre><code>file="TokenRail-ubuntu-$(dpkg --print-architecture).deb"
+sha256sum -c "$file.sha256" &amp;&amp; sudo apt install "./$file"
+tokenrail</code></pre>
+    <h2>Find the panel</h2>
+    <p>Launch TokenRail from Applications or Terminal. On X11, hover over the orb midway down the right edge. On Wayland, drag the title to move the compact window. Use the gear to choose Minimal view, edit budgets or hide a model.</p>
+    <p>With Live feed and Auto-capture on, the panel checks supported local logs at launch and every 15 seconds while settings are closed. Hover over a model to see the token breakdown or click it to keep the details open.</p>
+    <p><a href="../usage-guide/">Check your Claude Code and Codex usage →</a></p>
+    <h2>Updates and storage</h2>
+    <p>Install a newer package the same way. To uninstall, quit the panel and run <code>sudo apt remove tokenrail</code>. Your ledger stays under <code>$XDG_DATA_HOME/tokenrail</code>, normally <code>~/.local/share/tokenrail</code>. The optional local sync helper is documented for macOS only.</p>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="../"><img width="34" height="34" src="../assets/TokenRail.svg" alt="">TokenRail</a>
+    <a href="../usage-guide/">Usage guide</a>
+    <a href="../ubuntu/">Ubuntu</a>
+    <a href="../demo/">Demo</a>
+    <a href="https://github.com/yessur3808/TokenRail/releases">Releases</a>
+  </footer>
+</body>
+</html>

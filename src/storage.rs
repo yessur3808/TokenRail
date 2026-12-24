@@ -1,4 +1,5 @@
-use crate::model::Store;
+use crate::model::{AccountWindow, Store};
+use serde::Deserialize;
 use std::{
     fs::{self, File},
     io::Write,
@@ -58,17 +59,34 @@ pub fn read(dir: &Path) -> Result<Store, String> {
         Ok(data) => {
             let mut db: Store =
                 serde_json::from_slice(&data).map_err(|e| format!("Invalid usage file: {e}"))?;
-            if let Ok(bytes) = fs::read(dir.join("account-usage.json"))
-                && let Ok(view) = serde_json::from_slice::<
-                    std::collections::BTreeMap<String, Option<crate::model::AccountWindow>>,
-                >(&bytes)
-            {
-                let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
-                for m in &mut db.live {
-                    if let Some(q) = view.get(&m.name) {
-                        m.imported = true;
-                        m.account = q.filter(|w| w.fresh(now));
+            // A malformed reading must not invalidate the other accounts.
+            let sidecar = dir.join("account-usage.json");
+            let view = fs::read(&sidecar)
+                .ok()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes)
+                        .ok()
+                })
+                .unwrap_or_default();
+            let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
+            let modified = fs::metadata(sidecar)
+                .ok()
+                .map(|m| std::os::unix::fs::MetadataExt::mtime(&m));
+            for m in &mut db.live {
+                let entry = view.get(&m.name);
+                // Only imported live rows allow both limits to be zero. Keep
+                // counting new tokens even if the companion file is missing.
+                m.imported = entry.is_some() || (m.daily == 0. && m.token_cap == 0);
+                if let Some(value) = entry
+                    && let Ok(mut q) = AccountWindow::deserialize(value)
+                {
+                    // Bound legacy windows without a fetch time by the file age.
+                    if q.fetched_at == 0 {
+                        q.fetched_at = modified.unwrap_or_default();
                     }
+                    q.weekly = q.weekly.filter(|w| (0.0..=1.0).contains(w));
+                    m.account = q.fresh(now).then_some(q);
+                    m.last_account = q.retain_as_history(now).then_some(q);
                 }
             }
             db.limit_rail();
