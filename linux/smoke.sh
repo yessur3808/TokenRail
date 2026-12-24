@@ -4,7 +4,7 @@ set -euo pipefail
 export HOME="$(mktemp -d)"
 export XDG_DATA_HOME="$HOME/data" XDG_CONFIG_HOME="$HOME/config"
 unset TOKENRAIL_HOME
-export GDK_BACKEND=x11 NO_AT_BRIDGE=1
+export GDK_BACKEND=x11 XDG_SESSION_TYPE=x11 NO_AT_BRIDGE=1
 mkdir -p "$HOME/.claude/projects/demo"
 printf '{"type":"assistant","timestamp":"%s","message":{"id":"ci1","model":"claude-smoke","usage":{"input_tokens":1000,"output_tokens":250,"cache_read_input_tokens":300}}}\n' "$(date -u +%FT%TZ)" > "$HOME/.claude/projects/demo/test.jsonl"
 tokenrail >"$HOME/app.log" 2>&1 &
@@ -82,3 +82,9 @@ echo '{"edit":{"name":null,"fields":["Budget trial","5","0","0","0","0","0","0",
 echo '{"source":"Live"}' | tokenrail desktop-data apply | python3 -c 'import json,sys; assert not json.load(sys.stdin)["rows"]'
 kill -0 "$pid"
 if grep -E 'Traceback|CRITICAL' "$HOME/app.log"; then exit 1; fi
+GSETTINGS_BACKEND=memory /usr/bin/python3 -I "$(dirname "$0")/test_desktop.py" /usr/bin/tokenrail 2>"$HOME/desktop.log" || {
+    cat "$HOME/desktop.log"
+    exit 1
+}
+cat "$HOME/desktop.log"
+if grep -E 'Traceback|CRITICAL' "$HOME/desktop.log"; then exit 1; fi

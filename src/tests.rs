@@ -1754,3 +1754,39 @@ fn rail_rounding_preserves_small_values_and_limit_crossings() {
         assert_eq!(quota_percent(ratio), expected);
     }
 }
+
+#[test]
+fn desktop_defaults_and_layouts_preserve_legacy_settings() {
+    let old: Settings = serde_json::from_value(json!({"minimal":false,"verbose":true})).unwrap();
+    assert!(!old.minimal && old.verbose && !old.compact);
+    assert!(old.smart_orb && old.group_quotas);
+    assert!(!old.focus_mode && !old.shortcut && !old.notifications);
+    assert_eq!(old.sort, RailSort::Manual);
+    assert_eq!(
+        (old.edge, old.position, old.monitors),
+        (Edge::Right, 50, Monitors::Primary)
+    );
+    let mut s = State::load(sample_store(100), 100);
+    s.db.settings.compact = true;
+    let layout = crate::anim::rail_layout(&s);
+    assert_eq!(layout.width, 60.);
+    s.db.settings.minimal = false;
+    assert_eq!(crate::anim::rail_layout(&s).width, RAIL_WIDTH);
+    s.db.settings.minimal = true;
+    s.db.settings.compact = false;
+    let minimal = crate::anim::rail_layout(&s);
+    assert!(minimal.width > layout.width);
+    assert_eq!(minimal.row, layout.row);
+}
+
+#[test]
+fn attached_card_reserves_space_only_for_available_insights() {
+    let mut s = State::load(sample_store(100), 100);
+    let base = crate::anim::card_height(&s, 0);
+    s.insights =
+        json!({"rows":{"GPT-6.3 Astra":{"reset":"Resets in 1h","freshness":"Active 2m ago"}}});
+    assert_eq!(crate::anim::card_height(&s, 0), base + 18.);
+    assert_eq!(crate::anim::card_height(&s, 1), base);
+    s.insights["rows"]["GPT-6.3 Astra"]["prediction"] = json!("Limit in ~34m");
+    assert_eq!(crate::anim::card_height(&s, 0), base + 36.);
+}

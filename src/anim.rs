@@ -102,7 +102,9 @@ pub struct RailLayout {
 pub fn rail_layout(s: &State) -> RailLayout {
     if s.db.settings.minimal {
         RailLayout {
-            width: if s.db.settings.display == crate::model::Display::Money {
+            width: if s.db.settings.compact {
+                60.0
+            } else if s.db.settings.display == crate::model::Display::Money {
                 134.0
             } else {
                 104.0
@@ -138,7 +140,23 @@ pub fn card_height(s: &State, idx: usize) -> f64 {
             let summary = s.rail_summary(idx);
             !summary.managed || summary.tokens > 0
         });
-    if show_details { 184.0 } else { 128.0 }
+    let base = if show_details { 184.0 } else { 128.0 };
+    let (freshness, reset, prediction) = card_info(s, idx);
+    base + if freshness.is_empty() && reset.is_empty() {
+        0.
+    } else {
+        18.
+    } + if prediction.is_empty() { 0. } else { 18. }
+}
+
+/// Use the same snapshot for measuring and painting the attached card.
+pub fn card_info(s: &State, idx: usize) -> (&str, &str, &str) {
+    let Some(m) = s.db.models().get(idx) else {
+        return ("", "", "");
+    };
+    let row = &s.insights["rows"][&m.name];
+    let get = |key: &str| row[key].as_str().unwrap_or_default();
+    (get("freshness"), get("reset"), get("prediction"))
 }
 
 pub fn rail_slots_height(s: &State) -> f64 {

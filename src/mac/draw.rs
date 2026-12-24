@@ -1,4 +1,5 @@
 //! Fluid AppKit vector rendering driven by the on-demand spring engine.
+mod extras;
 mod trace;
 use super::*;
 use crate::{
@@ -902,7 +903,9 @@ impl Canvas<'_> {
         if dot_a > 0.004 {
             let max_frac = s
                 .rail_visible()
-                .map(|i| s.rail_summary(i).fraction())
+                .map(|i| s.rail_summary(i))
+                .filter(|r| r.limit_label().is_some())
+                .map(|r| r.fraction())
                 .fold(0.0_f64, f64::max);
             if max_frac >= 0.8 {
                 let tint = if max_frac >= 1.0 { RED } else { AMBER };
@@ -1026,7 +1029,10 @@ impl Canvas<'_> {
             .position(|i| i == idx)
             .map_or(0.0, |slot| a.pin_active[slot].value.clamp(0.0, 1.0));
         let (mut name, source) = m.display_labels();
-        if prefs.minimal && summary.managed && !source.is_empty() {
+        let group = s.rail_name(idx);
+        if !group.is_empty() {
+            name = group;
+        } else if prefs.minimal && summary.managed && !source.is_empty() {
             let agent = if m.antigravity_model().is_some() {
                 "Antigravity"
             } else {
@@ -1039,7 +1045,30 @@ impl Canvas<'_> {
             name.push_str(&format!(" · {mode}"));
         }
         let col = ox + 18.0;
-        left_a(&name, col, y + 22.0, 15.0, TEXT, alpha, width - 64.0);
+        let (freshness, reset, prediction) = anim::card_info(s, idx);
+        let bottom = y + anim::card_height(s, idx) - 18.;
+        if !prediction.is_empty() {
+            left_a(prediction, col, bottom, 11.5, PURPLE, alpha, width - 36.);
+        }
+        let time_y = bottom - if prediction.is_empty() { 0. } else { 18. };
+        if !freshness.is_empty() || !reset.is_empty() {
+            left_a(freshness, col, time_y, 11., DIM, alpha, 127.);
+            right_a(reset, ox + width - 18., time_y, 11., TEXT, alpha, 147.);
+        }
+        if prefs.minimal && prefs.compact && !summary.managed && summary.limit_label().is_some() {
+            right_a(
+                &summary.percent(),
+                ox + width - 44.,
+                y + 22.,
+                13.,
+                PURPLE,
+                alpha,
+                60.,
+            );
+            left_a(&name, col, y + 22., 15., TEXT, alpha, width - 125.);
+        } else {
+            left_a(&name, col, y + 22.0, 15.0, TEXT, alpha, width - 64.0);
+        }
         pin(ox + width - 23.0, y + 22.0, pin_t, c, alpha);
         if interactive {
             self.hit(rect(ox + width - 46.0, y, 46.0, 44.0), Action::Pin(idx));
@@ -1097,7 +1126,7 @@ impl Canvas<'_> {
                 true,
             );
             line_a(col, y + 90.0, width - 36.0, alpha);
-            if let Some(base) = base {
+            if let Some(base) = base.filter(|_| summary.account.is_none()) {
                 let text = if summary.tokens == 0 {
                     format!("No live quota · No tokens recorded {period}")
                 } else {
@@ -1292,7 +1321,9 @@ impl Canvas<'_> {
         let rows = top + layout.header;
         let x = right - layout.width.min(a.shell_w.value);
         let interactive = s.screen == Screen::Rail;
-        let gx = right - layout.header * 0.5;
+        let compact = prefs.minimal && prefs.compact;
+        let gear_width = if compact { layout.width } else { layout.header };
+        let gx = right - gear_width * 0.5;
         // Keep controls inside the growing shell, including on tall rails.
         let header_top = top.max(center_y + a.shell_top.value);
         let gy = header_top + layout.header * 0.5;
@@ -1305,29 +1336,26 @@ impl Canvas<'_> {
         } else {
             gx - layout.header
         };
-        refresh_icon(
-            rx,
-            gy,
-            header_alpha,
-            a.refresh_hover.value,
-            a.refresh_turn.value,
-        );
+        if !compact {
+            refresh_icon(
+                rx,
+                gy,
+                header_alpha,
+                a.refresh_hover.value,
+                a.refresh_turn.value,
+            );
+        }
         gear(gx, gy, header_alpha, a.gear_hover.value);
         if matches!(update, UpdateState::Available(_)) {
             circle_a(gx + 10.0, gy - 10.0, 3.0, MINT, header_alpha);
         }
         if interactive {
             self.hit(
-                rect(x, header_top, layout.width - layout.header, layout.header),
+                rect(x, header_top, layout.width - gear_width, layout.header),
                 Action::Refresh,
             );
             self.hit(
-                rect(
-                    right - layout.header,
-                    header_top,
-                    layout.header,
-                    layout.header,
-                ),
+                rect(right - gear_width, header_top, gear_width, layout.header),
                 Action::Sidebar,
             );
         }
@@ -1430,6 +1458,9 @@ impl Canvas<'_> {
                     circle_a(bx, by, 9.0, Color(0x303138, 0xffffff), alpha);
                     self.icons.draw(agent, bx, by, 13.0, alpha);
                 }
+                if compact {
+                    continue;
+                }
                 let labeled = prefs.display == Display::Percent;
                 let size = if labeled && !summary.use_token_fallback() {
                     19.
@@ -1454,8 +1485,12 @@ impl Canvas<'_> {
                 }
                 continue;
             }
-            let (title, mut source) = m.display_labels();
-            if m.antigravity_model().is_some() {
+            let (mut title, mut source) = m.display_labels();
+            let group = s.rail_name(i);
+            if !group.is_empty() {
+                title = group;
+                source = "Shared quota".into();
+            } else if m.antigravity_model().is_some() {
                 source = "Antigravity".into();
             }
             // Carry the name with its ring until the rail reaches full width.
@@ -1664,6 +1699,32 @@ impl Canvas<'_> {
                 false,
             );
 
+            for (x, title, panel) in [
+                (185., "Desktop", SettingsPanel::Desktop),
+                (265., "Insights", SettingsPanel::Insights),
+            ] {
+                let box_rect = rect(ox + x, oy + HEADER_Y - 12., 74., 24.);
+                let selected = s.panel == panel;
+                rounded_a(
+                    box_rect,
+                    9.,
+                    if selected { ACCENT } else { MUTE },
+                    tab_header_a * if selected { 0.20 } else { 0.09 },
+                );
+                mid_a(
+                    title,
+                    ox + x + 37.,
+                    oy + HEADER_Y,
+                    11.5,
+                    if selected { TEXT } else { DIM },
+                    tab_header_a,
+                    70.,
+                );
+                if interactive && !matches!(s.screen, Screen::Edit(_)) {
+                    self.hit(box_rect, Action::Panel(panel));
+                }
+            }
+
             // Modern segmented pill tab bar with smooth sliding active indicator
             let bar = rect(
                 ox + SETTINGS_PAD,
@@ -1687,10 +1748,11 @@ impl Canvas<'_> {
             let pad = 3.0;
             let step = (SETTINGS_CONTENT_W - pad * 2.0) / 4.0;
             let tab_pos = a.tab_pos.value.clamp(0.0, 3.0);
+            let tab_selected = f64::from(s.panel == SettingsPanel::Rail);
 
             // Hover tint on inactive tabs
             for i in 0..4 {
-                let active = (1.0 - (tab_pos - i as f64).abs()).clamp(0.0, 1.0);
+                let active = tab_selected * (1.0 - (tab_pos - i as f64).abs()).clamp(0.0, 1.0);
                 let hov = a.tab_hover[i].value.clamp(0.0, 1.0) * (1.0 - active);
                 if hov > 0.01 {
                     rounded_a(
@@ -1724,23 +1786,33 @@ impl Canvas<'_> {
                     ),
                     8.5,
                     Color(0x151922, 0x151922),
-                    tab_header_a * 0.08,
+                    tab_header_a * tab_selected * 0.08,
                 );
-                rounded_a(pill, 8.5, Color(0xffffff, 0xffffff), tab_header_a * 0.96);
+                rounded_a(
+                    pill,
+                    8.5,
+                    Color(0xffffff, 0xffffff),
+                    tab_header_a * tab_selected * 0.96,
+                );
                 rounded_stroke_a(
                     pill,
                     8.5,
                     Color(0x151922, 0x151922),
-                    tab_header_a * 0.09,
+                    tab_header_a * tab_selected * 0.09,
                     1.0,
                 );
             } else {
-                rounded_a(pill, 8.5, Color(0x343844, 0xffffff), tab_header_a * 0.96);
+                rounded_a(
+                    pill,
+                    8.5,
+                    Color(0x343844, 0xffffff),
+                    tab_header_a * tab_selected * 0.96,
+                );
                 rounded_stroke_a(
                     pill,
                     8.5,
                     Color(0xffffff, 0xffffff),
-                    tab_header_a * 0.14,
+                    tab_header_a * tab_selected * 0.14,
                     1.0,
                 );
             }
@@ -1756,7 +1828,7 @@ impl Canvas<'_> {
             .enumerate()
             {
                 let x = bar.origin.x + pad + step * i as f64;
-                let active = (1.0 - (tab_pos - i as f64).abs()).clamp(0.0, 1.0);
+                let active = tab_selected * (1.0 - (tab_pos - i as f64).abs()).clamp(0.0, 1.0);
                 let hov = a.tab_hover[i].value.clamp(0.0, 1.0);
                 let emphasis = active.max(hov * 0.45);
                 let weight = if active > 0.5 { W_SEMIBOLD } else { W_MEDIUM };
@@ -2042,6 +2114,17 @@ impl Canvas<'_> {
         }
         let prefs = s.db.settings;
         let light = is_light();
+        if screen == Screen::Sidebar {
+            match s.panel {
+                SettingsPanel::Desktop => {
+                    return self.desktop_controls(s, ox, oy, alpha, interactive);
+                }
+                SettingsPanel::Insights => {
+                    return self.history_chart(s, ox, oy, alpha, interactive);
+                }
+                SettingsPanel::Rail => {}
+            }
+        }
         match screen {
             Screen::Style => {
                 let style = prefs.appearance;
@@ -2336,16 +2419,24 @@ impl Canvas<'_> {
                     "Claude, Codex, Gemini, OpenCode…".to_string()
                 };
 
-                // Rows 0, 1, 3: Toggle rows with clean stacked title + subtitle
+                let row_y = oy + pref_row_rect(0).origin.y + PREF_ROW_H * 0.5;
+                left_a("Layout", ox + 30., row_y, 12.5, TEXT, alpha, 74.);
+                self.segmented(
+                    rect(ox + 110., row_y - 14., 259., 28.),
+                    &["Detailed", "Minimal", "Compact"],
+                    if !prefs.minimal {
+                        0.
+                    } else if prefs.compact {
+                        2.
+                    } else {
+                        1.
+                    },
+                    11.5,
+                    alpha,
+                    interactive,
+                    |i| Action::Select(5, i),
+                );
                 for (row_idx, title, hint, hover, t, action) in [
-                    (
-                        0,
-                        "Minimal view",
-                        "Compact icon, ring and value only",
-                        a.minimal_hover.value,
-                        a.minimal_t.value,
-                        Action::Minimal,
-                    ),
                     (
                         1,
                         "Hover details",

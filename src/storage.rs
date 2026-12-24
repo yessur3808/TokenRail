@@ -7,14 +7,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub fn now() -> i64 {
+    unsafe { libc::time(std::ptr::null_mut()) as i64 }
+}
+
 pub fn today() -> i32 {
-    // Map the local calendar day to a stable ordinal even across DST transitions.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut local = std::mem::zeroed();
-        libc::localtime_r(&now, &mut local);
-        (now + local.tm_gmtoff).div_euclid(86400) as i32
-    }
+    day_from_unix(now())
 }
 
 /// Converts a Unix timestamp (seconds since epoch) to the local calendar day ordinal.
@@ -68,7 +66,7 @@ pub fn read(dir: &Path) -> Result<Store, String> {
                         .ok()
                 })
                 .unwrap_or_default();
-            let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
+            let now = now();
             let modified = fs::metadata(sidecar)
                 .ok()
                 .map(|m| std::os::unix::fs::MetadataExt::mtime(&m));
@@ -115,7 +113,11 @@ pub fn update(
         .map_err(err)?;
     lock.lock().map_err(err)?;
     let mut data = read(dir)?;
+    let grouped = data.settings.group_quotas;
     change(&mut data)?;
+    if grouped != data.settings.group_quotas {
+        data.limit_rail();
+    }
     let temp = dir.join("usage.tmp");
     let mut out = File::options()
         .write(true)
@@ -129,4 +131,39 @@ pub fn update(
     out.sync_all().map_err(err)?;
     fs::rename(&temp, dir.join("usage.json")).map_err(err)?;
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{model::Model, usage::Usage};
+
+    #[test]
+    fn native_activity_round_trips_and_day_only_backfills_stay_historical() {
+        let dir = std::env::temp_dir().join(format!("tokenrail-activity-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut legacy = serde_json::to_value(Model::new("model".into())).unwrap();
+        legacy.as_object_mut().unwrap().remove("last_activity");
+        let delta = Usage {
+            input: 1,
+            ..Usage::default()
+        };
+        let start = now();
+        let day = today();
+        update(&dir, |db| {
+            db.live.push(serde_json::from_value(legacy).unwrap());
+            db.record_on(day, day - 1, "model".into(), delta)?;
+            assert_eq!(db.live[0].last_activity, 0);
+            assert_eq!(db.live[0].recent_key(), (day - 1, 0));
+            db.record(day, "model".into(), delta)?;
+            db.record_on(day, day - 2, "model".into(), delta)?;
+            db.ensure_discovered("empty".into());
+            Ok(())
+        })
+        .unwrap();
+        let db = read(&dir).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!((start..=now()).contains(&db.live[0].last_activity));
+        assert_eq!(db.live[1].last_activity, 0);
+    }
 }

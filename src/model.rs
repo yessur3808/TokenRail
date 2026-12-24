@@ -253,6 +253,35 @@ impl Appearance {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RailSort {
+    #[default]
+    Manual,
+    Recent,
+    Urgent,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Edge {
+    #[default]
+    Right,
+    Left,
+    Top,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Monitors {
+    #[default]
+    Primary,
+    Follow,
+    Preferred,
+    All,
+}
+
+fn center_position() -> u8 {
+    50
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -276,6 +305,28 @@ pub struct Settings {
     /// Compact icon and value rows. Hover details remain independently configurable.
     #[serde(default = "default_true")]
     pub minimal: bool,
+    #[serde(default)]
+    pub compact: bool,
+    #[serde(default = "default_true")]
+    pub group_quotas: bool,
+    #[serde(default)]
+    pub sort: RailSort,
+    #[serde(default)]
+    pub notifications: bool,
+    #[serde(default = "default_true")]
+    pub smart_orb: bool,
+    #[serde(default)]
+    pub edge: Edge,
+    #[serde(default = "center_position")]
+    pub position: u8,
+    #[serde(default)]
+    pub monitors: Monitors,
+    #[serde(default)]
+    pub monitor_id: u32,
+    #[serde(default)]
+    pub focus_mode: bool,
+    #[serde(default)]
+    pub shortcut: bool,
 }
 
 impl Default for Settings {
@@ -290,6 +341,17 @@ impl Default for Settings {
             auto_capture: true,
             verbose: false,
             minimal: true,
+            compact: false,
+            group_quotas: true,
+            sort: RailSort::Manual,
+            notifications: false,
+            smart_orb: true,
+            edge: Edge::Right,
+            position: center_position(),
+            monitors: Monitors::Primary,
+            monitor_id: 0,
+            focus_mode: false,
+            shortcut: false,
         }
     }
 }
@@ -478,6 +540,9 @@ pub struct Model {
     pub token_cap: u64,
     pub rates: [f64; 4],
     pub days: BTreeMap<i32, Usage>,
+    /// Unix seconds of the latest observed usage, independent of quota refreshes.
+    #[serde(default)]
+    pub last_activity: i64,
     /// When true, the model stays tracked in Token costs & totals but is omitted from the rail.
     #[serde(default)]
     pub hidden: bool,
@@ -491,10 +556,26 @@ pub struct Model {
     pub last_account: Option<AccountWindow>,
 }
 impl Model {
+    // Day-only backfills and legacy ledgers can still be sorted without
+    // pretending that the import time was the time of a request.
+    pub fn recent_key(&self) -> (i32, i64) {
+        let day = self
+            .days
+            .iter()
+            .rev()
+            .find_map(|(&day, u)| (*u != Usage::default()).then_some(day))
+            .unwrap_or_else(|| crate::storage::day_from_unix(self.last_activity));
+        (day, self.last_activity)
+    }
+
+    fn managed(&self) -> bool {
+        self.imported && self.daily == 0. && self.token_cap == 0
+    }
+
     /// Antigravity records reasoning modes as suffixes on Gemini IDs.
     /// Preserve the exact ledger rows, especially for independently priced modes.
     pub fn antigravity_model(&self) -> Option<&str> {
-        if !self.imported || self.daily != 0.0 || self.token_cap != 0 || self.account.is_some() {
+        if !self.managed() || self.account.is_some() {
             return None;
         }
         let id = self.name.strip_prefix("Antigravity · ")?;
@@ -506,12 +587,42 @@ impl Model {
         Some(id)
     }
 
-    pub fn joins_visible_model(&self, others: &[Model]) -> bool {
-        self.antigravity_model().is_some_and(|base| {
-            others
+    pub fn quota_provider(&self) -> Option<&str> {
+        if !self.managed() || self.account.is_none() {
+            return None;
+        }
+        let (provider, _) = self.name.split_once(" · ")?;
+        (!provider.is_empty()).then_some(provider)
+    }
+
+    pub fn shares_rail(&self, other: &Model, group_quotas: bool) -> bool {
+        if let Some(base) = self.antigravity_model() {
+            return other.antigravity_model() == Some(base);
+        }
+        // The helper copies one account reading to each model. Never group
+        // by provider or percentage alone, or by a stale historical reading.
+        let (true, Some(a), Some(b), Some(provider)) = (
+            group_quotas,
+            self.account,
+            other.account,
+            self.quota_provider(),
+        ) else {
+            return false;
+        };
+        other.quota_provider() == Some(provider)
+            && std::mem::discriminant(&a.window) == std::mem::discriminant(&b.window)
+            && a.used == b.used
+            && a.reset == b.reset
+            && a.fetched_at == b.fetched_at
+            && a.valid_until == b.valid_until
+            && a.weekly == b.weekly
+    }
+
+    pub fn joins_visible_model(&self, others: &[Model], group_quotas: bool) -> bool {
+        self.managed()
+            && others
                 .iter()
-                .any(|m| !m.hidden && m.antigravity_model() == Some(base))
-        })
+                .any(|m| !m.hidden && self.shares_rail(m, group_quotas))
     }
 
     /// Presentation only. Keep the ledger ID intact for matching and editing.
@@ -573,6 +684,7 @@ impl Model {
             token_cap: 100_000,
             rates: [0.; 4],
             days: BTreeMap::new(),
+            last_activity: 0,
             hidden: false,
             imported: false,
             account: None,
@@ -594,7 +706,7 @@ impl Model {
                 + u.write as f64 * write)
                 / 1e6;
         let cache_saved = (u.cached as f64 * (input - cached).max(0.0)) / 1e6;
-        let managed = self.imported && self.daily == 0. && self.token_cap == 0;
+        let managed = self.managed();
         Summary {
             managed,
             account: if managed { self.account } else { None },
@@ -936,11 +1048,10 @@ pub struct Store {
     #[serde(default)]
     pub dismissed: Vec<String>,
 }
-pub fn rail_indices(models: &[Model]) -> impl Iterator<Item = usize> + '_ {
-    models
-        .iter()
-        .enumerate()
-        .filter_map(|(i, m)| (!m.hidden && !m.joins_visible_model(&models[..i])).then_some(i))
+pub fn rail_indices(models: &[Model], group_quotas: bool) -> impl Iterator<Item = usize> + '_ {
+    models.iter().enumerate().filter_map(move |(i, m)| {
+        (!m.hidden && !m.joins_visible_model(&models[..i], group_quotas)).then_some(i)
+    })
 }
 
 impl Store {
@@ -949,7 +1060,9 @@ impl Store {
         for group in [&mut self.live, &mut self.manual] {
             let mut count = 0;
             for i in 0..group.len() {
-                if !group[i].hidden && !group[i].joins_visible_model(&group[..i]) {
+                if !group[i].hidden
+                    && !group[i].joins_visible_model(&group[..i], self.settings.group_quotas)
+                {
                     group[i].hidden = count >= MAX_RAIL;
                     count += 1;
                 }
@@ -959,7 +1072,7 @@ impl Store {
 
     fn add_live(&mut self, name: String) {
         let mut model = Model::new(name);
-        model.hidden = rail_indices(&self.live).count() >= MAX_RAIL;
+        model.hidden = rail_indices(&self.live, self.settings.group_quotas).count() >= MAX_RAIL;
         self.live.push(model);
     }
 
@@ -1008,6 +1121,9 @@ impl Store {
             return Err("Daily usage limit exceeded".into());
         }
         u.add(usage);
+        if event_day == today && usage != Usage::default() {
+            model.last_activity = model.last_activity.max(crate::storage::now());
+        }
         Ok(())
     }
 

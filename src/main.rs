@@ -1,6 +1,7 @@
 #[cfg(any(test, target_os = "macos"))]
 mod anim;
 mod capture;
+mod insights;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -39,6 +40,14 @@ fn run() -> Result<(), String> {
         }
         #[cfg(target_os = "linux")]
         Some("desktop-data") => linux::desktop(args.next().as_deref())?,
+        Some("insights") => {
+            if args.next().is_some() {
+                return Err("Usage: tokenrail insights".into());
+            }
+            let state = state::State::load(storage::read(&directory())?, today());
+            let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
+            println!("{}", insights::snapshot(&state, now));
+        }
         Some("--version" | "-V") => println!("TokenRail {}", env!("CARGO_PKG_VERSION")),
         Some("record" | "tap" | "devin") => {
             let devin = command.as_deref() == Some("devin");
@@ -240,7 +249,7 @@ fn run() -> Result<(), String> {
             update::run_cli_update(force)?;
         }
         Some("--help" | "-h") => println!(
-            "tokenrail                 Open the desktop sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail sync            Import local agent logs and discover Ollama/LM Studio models\ntokenrail agents          List supported local agents and detected log paths\ntokenrail serve [PORT]    Run localhost HTTP collector on 127.0.0.1 (default 4319)\ntokenrail status [-v]     Show live totals, add --verbose for breakdown and visibility\ntokenrail update          Download and install the latest macOS release"
+            "tokenrail                 Open the desktop sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail sync            Import local agent logs and discover Ollama/LM Studio models\ntokenrail agents          List supported local agents and detected log paths\ntokenrail serve [PORT]    Run localhost HTTP collector on 127.0.0.1 (default 4319)\ntokenrail insights        Print quota timing and 30-day history as JSON\ntokenrail status [-v]     Show live totals, add --verbose for breakdown and visibility\ntokenrail update          Download and install the latest macOS release"
         ),
         _ => return Err("Unknown command. Try --help.".into()),
     }

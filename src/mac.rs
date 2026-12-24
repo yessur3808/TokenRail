@@ -1,5 +1,7 @@
 use objc2::AnyThread;
+mod desktop;
 mod draw;
+mod feedback;
 mod glass;
 mod orb;
 use crate::{
@@ -328,12 +330,6 @@ fn contains(r: NSRect, x: f64, y: f64) -> bool {
         && y <= r.origin.y + r.size.height
 }
 
-fn anchored_frame(screen_frame: NSRect, w: f64, h: f64) -> NSRect {
-    let right = screen_frame.origin.x + screen_frame.size.width;
-    let cy = (screen_frame.origin.y + screen_frame.size.height * 0.5).round();
-    rect(right - w, (cy - h * 0.5).round(), w, h)
-}
-
 #[derive(Clone, Copy)]
 enum Slider {
     Transparency,
@@ -356,6 +352,14 @@ impl Slider {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum SettingsPanel {
+    #[default]
+    Rail,
+    Desktop,
+    Insights,
+}
+
 #[derive(Clone, Copy)]
 enum Action {
     Style,
@@ -373,7 +377,15 @@ enum Action {
     Currency,
     AutoCapture,
     Verbose,
-    Minimal,
+    Panel(SettingsPanel),
+    Alerts,
+    GroupLimits,
+    SmartOrb,
+    Focus,
+    Shortcut,
+    NextDisplay,
+    SpendChart(bool),
+    ChartDay(usize),
     ToggleModel(usize),
     Update,
     SetDetail(bool),
@@ -384,6 +396,7 @@ enum Action {
 
 #[derive(Default)]
 struct Data {
+    desktop: desktop::Desktop,
     drag: Cell<Option<Slider>>,
     state: RefCell<State>,
     anim: RefCell<Anim>,
@@ -442,7 +455,7 @@ define_class!(
             NSColor::clearColor().setFill();
             NSRectFillUsingOperation(dirty, NSCompositingOperation::Copy);
             let data = self.ivars();
-            let bounds = self.bounds();
+            let size = self.canvas();
             let update = data
                 .update
                 .lock()
@@ -451,8 +464,8 @@ define_class!(
             draw::Canvas {
                 icons: &mut data.icons.borrow_mut(),
                 hits: &mut data.hits.borrow_mut(),
-                canvas_w: bounds.size.width,
-                canvas_h: bounds.size.height,
+                canvas_w: size.width,
+                canvas_h: size.height,
                 opacity: if data.glass.get().is_some_and(|g|g.reduced.get()) {1.0} else {
                     data.state.borrow().db.settings.appearance.opacity()
                 },
@@ -469,6 +482,7 @@ define_class!(
         }
         #[unsafe(method(mouseExited:))]
         fn exit(&self, _event: &NSEvent) {
+            if self.ivars().desktop.dragging() { return; }
             let mut changed = false;
             {
                 let mut a = self.ivars().anim.borrow_mut();
@@ -489,12 +503,13 @@ define_class!(
         fn hide(&self, _obj: Option<&NSObject>) {
             let Some(win) = self.window() else { return };
             let p = self.convertPoint_fromView(win.mouseLocationOutsideOfEventStream(), None);
-            let bounds = self.bounds();
+            if self.ivars().desktop.dragging() { return; }
+            let size = self.canvas();
             let mut s = self.ivars().state.borrow_mut();
             if s.screen != Screen::Rail {
                 return;
             }
-            if self.point_in_rail_ui(&s, p, bounds.size.width, bounds.size.height) {
+            if self.point_in_rail_ui(&s, p, size.width, size.height) {
                 return;
             }
             s.hide();
@@ -536,31 +551,32 @@ define_class!(
                         && p.y < r.origin.y + r.size.height
                 })
                 .map(|(_, a)| *a);
-            if let Some(Action::Slide(slider)) = hit {
+            if self.can_dock() {
+                let state = self.ivars().state.borrow();
+                let size = self.canvas();
+                if hit.is_some() || state.screen == Screen::Dot
+                    || self.point_in_rail_ui(&state, p, size.width, size.height) {
+                    self.begin_dock(hit.unwrap_or(Action::Refresh));
+                }
+            } else if let Some(Action::Slide(slider)) = hit {
                 self.ivars().drag.set(Some(slider));
                 self.adjust_slider(p.x, slider);
             } else if let Some(action) = hit {
-                self.action(action)
-            } else {
-                let state = self.ivars().state.borrow();
-                let size = self.bounds().size;
-                let refresh = state.screen == Screen::Dot || (state.screen == Screen::Rail
-                    && self.point_in_rail_ui(&state, p, size.width, size.height));
-                drop(state);
-                if refresh {
-                    self.action(Action::Refresh);
-                }
+                self.route_action(action);
             }
         }
         #[unsafe(method(mouseDragged:))]
         fn drag_slider(&self, event: &NSEvent) {
             if let Some(slider) = self.ivars().drag.get() {
                 self.adjust_slider(self.convertPoint_fromView(event.locationInWindow(), None).x, slider);
+            } else {
+                self.drag_dock();
             }
         }
         #[unsafe(method(mouseUp:))]
         fn end_drag(&self, _event: &NSEvent) {
             self.ivars().drag.set(None);
+            self.end_dock();
         }
         #[unsafe(method(rightMouseDown:))]
         fn menu(&self, _event: &NSEvent) {
@@ -568,11 +584,16 @@ define_class!(
                 self.ivars().state.borrow().screen,
                 Screen::Dot | Screen::Rail
             ) {
-                self.action(Action::Sidebar)
+                self.route_action(Action::Sidebar)
             }
+        }
+        #[unsafe(method(desktopChanged:))]
+        fn desktop_changed(&self, _event: &NSObject) {
+            self.sync_desktop(false);
         }
         #[unsafe(method(refreshRail:))]
         fn refresh(&self, _notification: &NSNotification) {
+            if self.ivars().desktop.dragging() { return; }
             if matches!(
                 self.ivars().state.borrow().screen,
                 Screen::Dot | Screen::Rail
@@ -595,6 +616,9 @@ define_class!(
             drop(state);
             if expired || self.ivars().last_write.get() != Self::usage_modified() {
                 self.reload(false);
+                self.sync_anim_and_paint();
+            } else if self.ivars().state.borrow().screen == Screen::Rail {
+                feedback::refresh(&mut self.ivars().state.borrow_mut(), self.ivars().desktop.is_owner());
                 self.sync_anim_and_paint();
             }
         }
@@ -671,19 +695,27 @@ impl Rail {
         }
         // Keep the card open as the pointer crosses the join while it glides.
         let a = self.ivars().anim.borrow();
-        let y = a.card_slot_y;
+        let card = glass::Shape::new(s, &a, NSSize::new(canvas_w, canvas_h)).card;
+        let target = cy + a.card_slot_y.target;
+        let beside = if desktop::card_on_right(s.db.settings) {
+            p.x > canvas_w && p.x <= canvas_w + anim::CARD_WIDTH
+        } else {
+            p.x >= left - anim::CARD_WIDTH && p.x < left
+        };
         s.open().is_some()
-            && p.x >= left - anim::CARD_WIDTH
-            && p.x < left
-            && p.y >= cy + y.value.min(y.target) - 6.0
-            && p.y <= cy + (y.value + a.card_h.value).max(y.target + a.card_h.target) + 6.0
+            && beside
+            && p.y >= card.origin.y.min(target) - 6.
+            && p.y <= (card.origin.y + card.size.height).max(target + a.card_h.target) + 6.
     }
 
     fn pointer(&self, event: &NSEvent) {
+        if self.ivars().desktop.dragging() {
+            return;
+        }
         let p = self.convertPoint_fromView(event.locationInWindow(), None);
-        let bounds = self.bounds();
-        let canvas_w = bounds.size.width;
-        let canvas_h = bounds.size.height;
+        let size = self.canvas();
+        let canvas_w = size.width;
+        let canvas_h = size.height;
         let center_y = canvas_h * 0.5;
 
         let mut state_changed = false;
@@ -715,13 +747,15 @@ impl Rail {
                     let row_y = p.y - top - layout.header;
                     let hover = if !inside {
                         None
-                    } else if p.x < canvas_w - layout.width {
+                    } else if p.x < canvas_w - layout.width || p.x > canvas_w {
                         s.hover
                     } else if (0.0..anim::rail_slots_height(&s)).contains(&row_y) {
                         s.rail_visible().nth((row_y / layout.row) as usize)
                     } else {
                         if (top..top + layout.header).contains(&p.y) {
-                            new_hover_target = if p.x >= canvas_w - layout.header {
+                            new_hover_target = if (s.db.settings.minimal && s.db.settings.compact)
+                                || p.x >= canvas_w - layout.header
+                            {
                                 HoverTarget::Gear
                             } else {
                                 HoverTarget::Refresh
@@ -846,11 +880,10 @@ impl Rail {
         };
 
         if state_changed {
-            self.sync_anim_and_paint();
             if expanded_from_dot {
-                self.sync_watcher();
-                self.trigger_capture_sync();
+                self.expanded();
             }
+            self.sync_anim_and_paint();
         } else if hover_changed {
             self.start_or_stop_timer();
             self.setNeedsDisplay(true);
@@ -906,9 +939,6 @@ impl Rail {
 
     fn sync_window_frame(&self, allow_shrink: bool) {
         let Some(window) = self.window() else { return };
-        let Some(screen) = NSScreen::screens(self.mtm()).firstObject() else {
-            return;
-        };
         let (need_w, need_h) = self
             .ivars()
             .anim
@@ -923,7 +953,9 @@ impl Rail {
         if (h as i64) % 2 != 0 {
             h += 1.0;
         }
-        let bounds = anchored_frame(screen.visibleFrame(), w, h);
+        let Some(bounds) = self.dock_frame(NSSize::new(w, h)) else {
+            return;
+        };
         let moved = (cur.origin.x - bounds.origin.x).abs() > 0.5
             || (cur.origin.y - bounds.origin.y).abs() > 0.5
             || (cur.size.width - bounds.size.width).abs() > 0.5
@@ -934,7 +966,7 @@ impl Rail {
         }
         let state = self.ivars().state.borrow();
         let anim = self.ivars().anim.borrow();
-        let size = self.bounds().size;
+        let size = self.canvas();
         if let Some(glass) = self.ivars().glass.get() {
             glass.sync(&window, &state, &anim, size);
         }
@@ -948,6 +980,7 @@ impl Rail {
             let s = self.ivars().state.borrow();
             self.ivars().anim.borrow_mut().sync(&s);
         }
+        self.sync_desktop(true);
         let idle = self.ivars().anim.borrow().is_idle();
         self.sync_window_frame(idle);
         self.sync_fields_visual();
@@ -967,9 +1000,9 @@ impl Rail {
         };
         let layout = edit_layout(has_name, s.db.settings.source == Source::Manual);
         drop(s);
-        let bounds = self.bounds();
-        let ox = bounds.size.width - anim::SETTINGS_WIDTH;
-        let oy = bounds.size.height * 0.5 - anim::SETTINGS_ORIGIN;
+        let size = self.canvas();
+        let ox = size.width - anim::SETTINGS_WIDTH;
+        let oy = size.height * 0.5 - anim::SETTINGS_ORIGIN;
         let a = self.ivars().anim.borrow();
         let swap = a.settings_swap.value.clamp(0.0, 1.0);
         let edit_in = if a.settings_prev.is_some() {
@@ -1016,9 +1049,9 @@ impl Rail {
             }
             menu.addItem(&item);
         }
-        let bounds = self.bounds();
-        let ox = bounds.size.width - anim::SETTINGS_WIDTH;
-        let oy = bounds.size.height * 0.5 - anim::SETTINGS_ORIGIN;
+        let size = self.canvas();
+        let ox = size.width - anim::SETTINGS_WIDTH;
+        let oy = size.height * 0.5 - anim::SETTINGS_ORIGIN;
         menu.popUpMenuPositioningItem_atLocation_inView(
             selected.as_deref(),
             NSPoint::new(ox + 266.0, oy + 412.0),
@@ -1101,6 +1134,9 @@ impl Rail {
     }
 
     fn sync_watcher(&self) {
+        if !self.ivars().desktop.is_owner() {
+            return;
+        }
         let enabled = self.ivars().state.borrow().db.settings.auto_capture;
         let mut slot = self.ivars().watcher.borrow_mut();
         if !enabled {
@@ -1124,6 +1160,14 @@ impl Rail {
 
     fn refresh_on_click(&self) {
         let data = self.ivars();
+        if let Some(owner) = data.desktop.owner() {
+            data.anim.borrow_mut().refresh_turn.target += 1.;
+            if owner.can_dock() {
+                owner.refresh_on_click();
+                owner.sync_anim_and_paint();
+            }
+            return;
+        }
         // Opening the dot may already have started a local scan. Keep the
         // explicit provider refresh independent of that five-second throttle.
         if data
@@ -1146,6 +1190,12 @@ impl Rail {
     }
 
     fn trigger_capture_sync(&self) {
+        if let Some(owner) = self.ivars().desktop.owner() {
+            if owner.can_dock() {
+                owner.trigger_capture_sync();
+            }
+            return;
+        }
         let enabled = self.ivars().state.borrow().db.settings.auto_capture;
         if !enabled {
             return;
@@ -1193,9 +1243,15 @@ impl Rail {
                 let mut fresh = State::load(db, today());
                 if !close {
                     fresh.screen = s.screen;
-                    fresh.hover = s.hover;
-                    fresh.pin = s.pin;
+                    let retain = |idx: usize| {
+                        let old = s.db.models().get(idx)?;
+                        fresh
+                            .rail_visible()
+                            .find(|&i| fresh.db.models()[i].name == old.name)
+                    };
+                    (fresh.hover, fresh.pin) = (s.hover.and_then(retain), s.pin.and_then(retain));
                 }
+                feedback::refresh(&mut fresh, self.ivars().desktop.is_owner());
                 *s = fresh;
             }
             Err(e) => {
@@ -1229,9 +1285,9 @@ impl Rail {
                 return;
             }
         };
-        let bounds = self.bounds();
-        let ox = bounds.size.width - anim::SETTINGS_WIDTH;
-        let oy = bounds.size.height * 0.5 - anim::SETTINGS_ORIGIN;
+        let size = self.canvas();
+        let ox = size.width - anim::SETTINGS_WIDTH;
+        let oy = size.height * 0.5 - anim::SETTINGS_ORIGIN;
         for ((_, value), well) in values.iter().zip(layout.fields) {
             let f = NSTextField::initWithFrame(
                 NSTextField::alloc(self.mtm()),
@@ -1270,6 +1326,7 @@ impl Rail {
     }
 
     fn adjust_slider(&self, x: f64, slider: Slider) {
+        let right = self.canvas().width;
         let mut s = self.ivars().state.borrow_mut();
         if s.screen != Screen::Style || !s.db.settings.appearance.glass {
             return;
@@ -1279,7 +1336,7 @@ impl Rail {
             Slider::Transparency => &mut style.transparency,
             Slider::Blur => &mut style.blur,
         };
-        let new = slider.value_at(x, self.bounds().size.width);
+        let new = slider.value_at(x, right);
         if new == *value {
             return;
         }
@@ -1304,6 +1361,12 @@ impl Rail {
         s.error.clear();
         if !matches!(a, Action::Remove) {
             s.confirm = false
+        }
+        if matches!(
+            a,
+            Action::Sidebar | Action::Models | Action::Style | Action::Costs
+        ) {
+            s.panel = SettingsPanel::Rail;
         }
         match a {
             Action::Refresh => s.screen = Screen::Rail,
@@ -1335,7 +1398,37 @@ impl Rail {
                     s.costs_page = 0;
                 }
             }
-            Action::Minimal => s.db.settings.minimal = !s.db.settings.minimal,
+            Action::Panel(panel) => {
+                s.screen = Screen::Sidebar;
+                s.panel = if s.panel == panel {
+                    SettingsPanel::Rail
+                } else {
+                    panel
+                };
+                if s.panel == SettingsPanel::Insights {
+                    s.insights =
+                        crate::insights::snapshot(&s, unsafe { libc::time(std::ptr::null_mut()) }
+                            as i64);
+                }
+            }
+            Action::Alerts => s.db.settings.notifications ^= true,
+            Action::GroupLimits => s.db.settings.group_quotas ^= true,
+            Action::SmartOrb => s.db.settings.smart_orb ^= true,
+            Action::Focus => s.db.settings.focus_mode ^= true,
+            Action::Shortcut => s.db.settings.shortcut ^= true,
+            Action::SpendChart(value) => s.chart_spend = value,
+            Action::ChartDay(index) => s.chart_day = (s.chart_day != Some(index)).then_some(index),
+            Action::NextDisplay => {
+                let screens = desktop::screens(self.mtm());
+                let next = screens
+                    .iter()
+                    .position(|(id, _)| *id == s.db.settings.monitor_id)
+                    .map_or(0, |i| (i + 1) % screens.len().max(1));
+                if let Some((id, _)) = screens.get(next) {
+                    s.db.settings.monitor_id = *id;
+                    s.db.settings.monitors = Monitors::Preferred;
+                }
+            }
             Action::Verbose => {
                 s.db.settings.verbose = !s.db.settings.verbose;
             }
@@ -1373,6 +1466,26 @@ impl Rail {
                     }
                     3 => prefs.appearance.glass = index == 0,
                     4 => prefs.appearance.tint = [Tint::System, Tint::Light, Tint::Dark][index],
+                    5 => {
+                        prefs.minimal = index != 0;
+                        prefs.compact = index == 2;
+                    }
+                    6 => prefs.sort = [RailSort::Manual, RailSort::Recent, RailSort::Urgent][index],
+                    7 => prefs.edge = [Edge::Left, Edge::Top, Edge::Right][index],
+                    8 => {
+                        prefs.monitors = [
+                            Monitors::Primary,
+                            Monitors::Follow,
+                            Monitors::Preferred,
+                            Monitors::All,
+                        ][index];
+                        if prefs.monitors == Monitors::Preferred
+                            && prefs.monitor_id == 0
+                            && let Some((id, _)) = desktop::screens(self.mtm()).first()
+                        {
+                            prefs.monitor_id = *id;
+                        }
+                    }
                     _ => prefs.period = [Period::Today, Period::Week, Period::Month][index],
                 }
             }
@@ -1475,55 +1588,62 @@ fn edit_menu(app: &NSApplication, mtm: MainThreadMarker) {
     app.setMainMenu(Some(&menu));
 }
 
+fn new_panel(mtm: MainThreadMarker, data: Data) -> (Retained<Panel>, Retained<Rail>) {
+    let window: Retained<Panel> = unsafe {
+        msg_send![Panel::alloc(mtm),
+        initWithContentRect:rect(0.,0.,anim::HANDLE_WIDTH,anim::HANDLE_CANVAS),
+        styleMask:NSWindowStyleMask::NonactivatingPanel,
+        backing:NSBackingStoreType::Buffered,
+        defer:false]
+    };
+    unsafe { window.setReleasedWhenClosed(false) }
+    window.setHidesOnDeactivate(false);
+    window.setBecomesKeyOnlyIfNeeded(true);
+    window.setLevel(NSStatusWindowLevel);
+    window.setOpaque(false);
+    window.setHasShadow(false);
+    window.setBackgroundColor(Some(&NSColor::clearColor()));
+    window.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle,
+    );
+    window.setAcceptsMouseMovedEvents(true);
+    let rail = Rail::alloc(mtm).set_ivars(data);
+    let rail: Retained<Rail> = unsafe {
+        msg_send![super(rail), initWithFrame:rect(0.,0.,anim::HANDLE_WIDTH,anim::HANDLE_CANVAS)]
+    };
+    rail.ivars()
+        .glass
+        .get_or_init(|| glass::Glass::install(&window, &rail));
+    rail.ivars().orb.get_or_init(|| orb::Orb::attach(&rail));
+    let opts = NSTrackingAreaOptions::ActiveAlways
+        | NSTrackingAreaOptions::InVisibleRect
+        | NSTrackingAreaOptions::MouseEnteredAndExited
+        | NSTrackingAreaOptions::MouseMoved;
+    // Window retains the rail, which owns its tracking area for the app's lifetime.
+    unsafe {
+        let area = NSTrackingArea::initWithRect_options_owner_userInfo(
+            NSTrackingArea::alloc(),
+            NSRect::ZERO,
+            opts,
+            Some(&rail),
+            None,
+        );
+        rail.addTrackingArea(&area);
+    }
+    (window, rail)
+}
+
 pub fn launch() {
     let mtm = MainThreadMarker::new().unwrap();
     let (app, _window) = autoreleasepool(|_| {
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         edit_menu(&app, mtm);
-        let window: Retained<Panel> = unsafe {
-            msg_send![Panel::alloc(mtm),
-            initWithContentRect:rect(0.,0.,anim::HANDLE_WIDTH,anim::HANDLE_CANVAS),
-            styleMask:NSWindowStyleMask::NonactivatingPanel,
-            backing:NSBackingStoreType::Buffered,
-            defer:false]
-        };
-        unsafe { window.setReleasedWhenClosed(false) }
-        window.setHidesOnDeactivate(false);
-        window.setBecomesKeyOnlyIfNeeded(true);
-        window.setLevel(NSStatusWindowLevel);
-        window.setOpaque(false);
-        window.setHasShadow(false);
-        window.setBackgroundColor(Some(&NSColor::clearColor()));
-        window.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::FullScreenAuxiliary
-                | NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::IgnoresCycle,
-        );
-        window.setAcceptsMouseMovedEvents(true);
-        let rail = Rail::alloc(mtm).set_ivars(Data::default());
-        let rail: Retained<Rail> = unsafe {
-            msg_send![super(rail), initWithFrame:rect(0.,0.,anim::HANDLE_WIDTH,anim::HANDLE_CANVAS)]
-        };
-        rail.ivars()
-            .glass
-            .get_or_init(|| glass::Glass::install(&window, &rail));
-        rail.ivars().orb.get_or_init(|| orb::Orb::attach(&rail));
-        let opts = NSTrackingAreaOptions::ActiveAlways
-            | NSTrackingAreaOptions::InVisibleRect
-            | NSTrackingAreaOptions::MouseEnteredAndExited
-            | NSTrackingAreaOptions::MouseMoved;
-        // Window retains the rail, which owns its tracking area for the app's lifetime.
+        let (window, rail) = new_panel(mtm, Data::default());
         unsafe {
-            let area = NSTrackingArea::initWithRect_options_owner_userInfo(
-                NSTrackingArea::alloc(),
-                NSRect::ZERO,
-                opts,
-                Some(&rail),
-                None,
-            );
-            rail.addTrackingArea(&area);
             let check = NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(
                 30.0,
                 &rail,
@@ -1553,10 +1673,23 @@ pub fn launch() {
             );
             NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
                 &rail,
-                sel!(refreshRail:),
+                sel!(desktopChanged:),
                 Some(NSApplicationDidChangeScreenParametersNotification),
                 None,
             );
+            for name in [
+                NSWorkspaceActiveSpaceDidChangeNotification,
+                NSWorkspaceDidActivateApplicationNotification,
+            ] {
+                NSWorkspace::sharedWorkspace()
+                    .notificationCenter()
+                    .addObserver_selector_name_object(
+                        &rail,
+                        sel!(desktopChanged:),
+                        Some(name),
+                        None,
+                    );
+            }
             NSWorkspace::sharedWorkspace()
                 .notificationCenter()
                 .addObserver_selector_name_object(
@@ -1580,7 +1713,6 @@ pub fn launch() {
         rail.sync_watcher();
         rail.sync_anim_and_paint();
         rail.trigger_capture_sync();
-        window.orderFrontRegardless();
         rail.delay_hide(3.0);
         (app, window)
     });

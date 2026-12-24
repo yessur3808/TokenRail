@@ -14,7 +14,7 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString", "NSObject", "NSAttributedString", "NSDictionary", "NSNotification", "NSValue", "NSData", "NSDistributedNotificationCenter", "NSRunLoop", "NSTimer", "NSCalendar"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAAnimation", "CAMediaTiming", "CATransaction", "objc2-core-foundation"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std","objc2-quartz-core","NSVisualEffectView","NSAccessibility","NSApplication","NSResponder","NSWindow","NSScreen","NSPanel","NSView","NSColor","NSBezierPath","NSFont","NSFontDescriptor","NSImage","NSImageRep","NSEvent","NSGraphics","NSGraphicsContext","NSTrackingArea","NSButton","NSControl","NSTextField","NSCell","NSButtonCell","NSMenu","NSMenuItem","NSText","NSAttributedString","NSStringDrawing","NSParagraphStyle","NSRunningApplication","NSAppearance","NSWorkspace","NSPopUpButton","NSSegmentedControl","objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std","objc2-quartz-core","NSVisualEffectView","NSAccessibility","NSApplication","NSResponder","NSWindow","NSScreen","NSPanel","NSView","NSColor","NSBezierPath","NSFont","NSFontDescriptor","NSImage","NSImageRep","NSBitmapImageRep","NSEvent","NSGraphics","NSGraphicsContext","NSTrackingArea","NSButton","NSControl","NSTextField","NSCell","NSButtonCell","NSMenu","NSMenuItem","NSText","NSAttributedString","NSStringDrawing","NSParagraphStyle","NSRunningApplication","NSAppearance","NSWorkspace","NSPopUpButton","NSSegmentedControl","objc2-core-foundation"] }
 
 [profile.release]
 opt-level = "s"

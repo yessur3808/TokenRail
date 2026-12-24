@@ -36,6 +36,21 @@ enum Change {
     Period(Period),
     Currency(Currency),
     Minimal(bool),
+    Compact(bool),
+    GroupQuotas(bool),
+    Sort(RailSort),
+    Notifications(bool),
+    SmartOrb(bool),
+    Edge(Edge),
+    Position(u8),
+    Dock {
+        edge: Edge,
+        position: u8,
+    },
+    Monitors(Monitors),
+    MonitorId(u32),
+    FocusMode(bool),
+    Shortcut(bool),
     Capture(bool),
     Appearance(Appearance),
 }
@@ -62,7 +77,28 @@ fn apply(s: &mut State, change: Change) -> Result<(), String> {
         Change::Source(v) => s.db.settings.source = v,
         Change::Period(v) => s.db.settings.period = v,
         Change::Currency(v) => s.db.settings.set_currency(v),
-        Change::Minimal(v) => s.db.settings.minimal = v,
+        Change::Minimal(v) => {
+            s.db.settings.minimal = v;
+            s.db.settings.compact &= v;
+        }
+        Change::Compact(v) => {
+            s.db.settings.compact = v;
+            s.db.settings.minimal |= v;
+        }
+        Change::GroupQuotas(v) => s.db.settings.group_quotas = v,
+        Change::Sort(v) => s.db.settings.sort = v,
+        Change::Notifications(v) => s.db.settings.notifications = v,
+        Change::SmartOrb(v) => s.db.settings.smart_orb = v,
+        Change::Edge(v) => s.db.settings.edge = v,
+        Change::Position(v) => s.db.settings.position = v.min(100),
+        Change::Dock { edge, position } => {
+            s.db.settings.edge = edge;
+            s.db.settings.position = position.min(100);
+        }
+        Change::Monitors(v) => s.db.settings.monitors = v,
+        Change::MonitorId(v) => s.db.settings.monitor_id = v,
+        Change::FocusMode(v) => s.db.settings.focus_mode = v,
+        Change::Shortcut(v) => s.db.settings.shortcut = v,
         Change::Appearance(mut style) => {
             style.transparency = style.transparency.min(80);
             style.blur = style.blur.min(100);
@@ -75,15 +111,27 @@ fn apply(s: &mut State, change: Change) -> Result<(), String> {
 
 fn snapshot(s: &State) -> Value {
     let prefs = s.db.settings;
+    let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
+    let mut insights = crate::insights::report(s, now);
+    let mut spent = 0.;
+    if let Some(days) = insights["days"].as_array_mut() {
+        for day in days {
+            let amount = day["spent"].as_f64().unwrap_or_default();
+            spent += amount;
+            day["cost"] = json!(prefs.money(amount));
+        }
+    }
     let rows: Vec<_> = s
         .rail_visible()
         .map(|i| {
             let m = &s.db.models()[i];
             let (name, source) = m.display_labels();
+            let group = s.rail_name(i);
             let sum = s.rail_summary(i);
             let (value, caption) = sum.rail_readout(prefs);
             let reset = sum.account.map(|q| q.reset_label());
-            json!({"id":m.name, "name":name, "source":source, "value":value,
+            json!({"id":m.name, "name":name, "group":group, "source":source, "value":value,
+            "insight":insights["rows"][&m.name],
             "caption":caption,"has_meter":sum.limit_label().is_some(),"managed":sum.managed,
             "fraction":sum.fraction().clamp(0.,1.), "quota":m.last_account.filter(|_| sum.managed).map_or_else(|| sum.quota_label(), |q| q.historical_label()), "reset":reset,
             "tokens":sum.headline(), "input":sum.input, "output":sum.output, "cached":sum.cached,
@@ -98,7 +146,8 @@ fn snapshot(s: &State) -> Value {
             .collect();
     json!({"rows":rows,"settings":prefs,"currency":prefs.currency().code(),
         "currencies":Currency::ALL.iter().map(|c|c.code()).collect::<Vec<_>>(),
-        "models":models,"new":s.editor(None)})
+        "models":models,"new":s.editor(None),"days":insights["days"],
+        "month_cost":prefs.money(spent), "forecast":insights["forecast"],"alerts":insights["alerts"]})
 }
 
 pub fn desktop(action: Option<&str>) -> Result<(), String> {

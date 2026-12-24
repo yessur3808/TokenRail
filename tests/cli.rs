@@ -38,6 +38,15 @@ fn tap_keeps_the_response_out_of_storage_and_malformed_input_does_not_change_it(
             .unwrap()
             .contains("my-model\t107 tokens")
     );
+    let report = invoke("insights", "");
+    assert!(report.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    let days = report["days"].as_array().unwrap();
+    assert_eq!(days.len(), 30);
+    assert_eq!(days.last().unwrap()["tokens"], 107);
+    assert!(report["rows"]["my-model"].is_object());
+    assert!(report.get("alerts").is_none());
+    assert!(!dir.join("insights.json").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

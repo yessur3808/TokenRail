@@ -6,6 +6,8 @@ use crate::anim::{Anim, CARD_WIDTH, rail_layout, smoothstep};
 pub(super) struct Shape {
     pub size: NSSize,
     pub shell: NSRect,
+    reverse: bool,
+    top_dock: bool,
     radius: f64,
     lip: f64,
     pub card: NSRect,
@@ -22,14 +24,23 @@ impl Shape {
         // During a fold the tab stays attached to the moving left edge.
         let width = (CARD_WIDTH * open - (w - layout.width).max(0.)).max(0.);
         let reveal = width / CARD_WIDTH;
+        let reverse = desktop::card_on_right(s.db.settings);
+        let top_dock = s.db.settings.edge == Edge::Top;
+        let y = cy + a.card_slot_y.value;
         let card = rect(
-            size.width - w - width,
-            cy + a.card_slot_y.value,
+            if reverse {
+                size.width
+            } else {
+                size.width - w - width
+            },
+            if top_dock { y.max(0.) } else { y },
             width,
             a.card_h.value,
         );
         Self {
             size,
+            reverse,
+            top_dock,
             shell: rect(
                 size.width - w,
                 cy + a.shell_top.value,
@@ -56,7 +67,9 @@ impl Shape {
             .min(self.shell.size.width / 2.);
         let lip = self.lip.min(self.shell.size.width - r);
         let p = NSBezierPath::bezierPath();
-        let pt = NSPoint::new;
+        // Reflect only the outline around the shell center. The contents and
+        // hit rectangles already use the physical card and shell rectangles.
+        let pt = |px, py| NSPoint::new(if self.reverse { x + right - px } else { px }, py);
         // Vectors from a corner to its incoming and outgoing tangent points.
         let turn = |x: f64, y: f64, (ax, ay): (f64, f64), (bx, by): (f64, f64)| {
             const K: f64 = 1. - 0.55228475;
@@ -67,10 +80,14 @@ impl Shape {
                 pt(x + K * bx, y + K * by),
             );
         };
-        p.moveToPoint(pt(right, top - lip));
-        turn(right, top, (0., -lip), (-lip, 0.));
+        if self.top_dock {
+            p.moveToPoint(pt(right, top));
+        } else {
+            p.moveToPoint(pt(right, top - lip));
+            turn(right, top, (0., -lip), (-lip, 0.));
+        }
         if self.reveal > 0.005 {
-            let left = self.card.origin.x;
+            let left = x - self.card.size.width;
             // Grow tall cards out of short rails without exposing a thin
             // vertical strip on the first or last frames of the animation.
             let extend = smoothstep(0., 2. * r, self.card.size.width);
@@ -94,9 +111,11 @@ impl Shape {
             let (bend, join, outer) = radii(y - top);
             if (y - top).abs() >= 0.001 {
                 let dir = (y - top).signum();
+                let bend = if self.top_dock { 0. } else { bend };
                 turn(x, top, (bend, 0.), (0., dir * bend));
                 turn(x, y, (0., -dir * join), (-join, 0.));
             }
+            let outer = if self.top_dock && y <= top { 0. } else { outer };
             turn(left, y, (outer, 0.), (0., outer));
             let (bend, join, outer) = radii(bottom - end);
             turn(left, end, (0., -outer), (outer, 0.));
@@ -106,10 +125,15 @@ impl Shape {
                 turn(x, bottom, (0., -dir * bend), (bend, 0.));
             }
         } else {
-            turn(x, top, (r, 0.), (0., r));
+            let upper = if self.top_dock { 0. } else { r };
+            turn(x, top, (upper, 0.), (0., upper));
             turn(x, bottom, (0., -r), (r, 0.));
         }
-        turn(right, bottom, (-lip, 0.), (0., lip));
+        if self.top_dock {
+            turn(right, bottom, (-r, 0.), (0., -r));
+        } else {
+            turn(right, bottom, (-lip, 0.), (0., lip));
+        }
         p.closePath();
         p
     }
@@ -177,7 +201,8 @@ impl Glass {
             self.effect.setHidden(true);
             return;
         }
-        let shape = Shape::new(s, a, size);
+        let mut shape = Shape::new(s, a, size);
+        shape.size = window.frame().size;
         if self.last.replace(Some(shape)) != Some(shape) {
             self.effect.setMaskImage(Some(&shape.mask()));
         }

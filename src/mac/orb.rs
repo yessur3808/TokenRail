@@ -21,10 +21,27 @@ fn tile(i: usize) -> NSRect {
     rect((i % COLUMNS) as f64 * w, (i / COLUMNS) as f64 * h, w, h)
 }
 
+// Use the most constrained visible meter. A token-only reading has no
+// capacity denominator, so it cannot drive the warning state.
+fn pressure(s: &State) -> usize {
+    if !s.db.settings.smart_orb {
+        return 0;
+    }
+    let peak = s
+        .rail_visible()
+        .map(|idx| s.rail_summary(idx))
+        .filter(|r| r.limit_label().is_some())
+        .map(|r| r.fraction())
+        .fold(0., f64::max);
+    [0.75, 0.90, 1.0].into_iter().filter(|v| peak >= *v).count()
+}
+
 pub(super) struct Orb {
     layers: Vec<Retained<CALayer>>,
     animation: Retained<CAKeyframeAnimation>,
     running: Cell<usize>,
+    level: Cell<usize>,
+    light: Cell<bool>,
 }
 
 impl Orb {
@@ -57,6 +74,8 @@ impl Orb {
             layers,
             animation,
             running: Cell::new(0),
+            level: Cell::new(0),
+            light: Cell::new(false),
         };
         orb.set_appearance(&view.effectiveAppearance());
         orb
@@ -65,13 +84,50 @@ impl Orb {
     // Swap only the shared image. The running contentsRect animation keeps
     // its frame and the reduced-motion layer stays on the first tile.
     pub fn set_appearance(&self, appearance: &NSAppearance) {
-        let bytes: &[u8] = if draw::appearance_is_light(appearance) {
+        self.light.set(draw::appearance_is_light(appearance));
+        self.palette();
+    }
+
+    fn palette(&self) {
+        let bytes: &[u8] = if self.light.get() {
             include_bytes!("../../icons/orb-light.png")
         } else {
             include_bytes!("../../icons/orb.png")
         };
-        let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
-            .expect("embedded orb atlas");
+        // Tint the atlas once at a threshold crossing. SourceAtop preserves
+        // the transparent gaps and the edges of the individual strands.
+        let bitmap =
+            NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &NSData::with_bytes(bytes))
+                .expect("embedded orb atlas");
+        let size = bitmap.size();
+        let level = self.level.get();
+        if level > 0
+            && let Some(ctx) = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)
+        {
+            let (red, green, blue, amount) = match (self.light.get(), level) {
+                (true, 1) => (0.37, 0.06, 0.8, 0.28),
+                (true, 2) => (0.72, 0.02, 0.48, 0.43),
+                (true, _) => (0.76, 0.03, 0.24, 0.58),
+                (false, 1) => (0.70, 0.32, 1.0, 0.28),
+                (false, 2) => (1.0, 0.26, 0.72, 0.43),
+                (false, _) => (1.0, 0.23, 0.40, 0.58),
+            };
+            NSGraphicsContext::saveGraphicsState_class();
+            NSGraphicsContext::setCurrentContext(Some(&ctx));
+            NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, amount).setFill();
+            NSRectFillUsingOperation(
+                rect(
+                    0.,
+                    0.,
+                    bitmap.pixelsWide() as f64,
+                    bitmap.pixelsHigh() as f64,
+                ),
+                NSCompositingOperation::SourceAtop,
+            );
+            NSGraphicsContext::restoreGraphicsState_class();
+        }
+        let image = NSImage::initWithSize(NSImage::alloc(), size);
+        image.addRepresentation(&bitmap);
         let contents = image.layerContentsForContentsScale(1.0);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
@@ -102,13 +158,19 @@ impl Orb {
         if visible == 0 && previous == 0 && self.layers[0].opacity() == 0. {
             return;
         }
+        let level = pressure(s);
+        let changed = self.level.replace(level) != level;
+        if changed {
+            self.palette();
+            self.animation.setDuration([4.0, 3.65, 3.25, 2.95][level]);
+        }
         let height = anim::rail_total_height(s);
         let row_origin = -height * 0.5 + anim::LIP + layout.header;
         let key = ns_string!("orb");
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         for (i, layer) in self.layers.iter().enumerate() {
-            if i < running && i >= previous {
+            if i < running && (i >= previous || changed) {
                 layer.addAnimation_forKey(&self.animation, Some(key));
             }
             if i >= running && i < previous {
@@ -155,6 +217,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adaptive_colors_use_only_visible_limits() {
+        let mut s = State {
+            day: 10,
+            ..State::default()
+        };
+        let mut m = Model::new("Fixture".into());
+        m.token_cap = 100;
+        m.daily = 0.;
+        m.days.insert(10, crate::usage::Usage::default());
+        s.db.live.push(m);
+        for (input, expected) in [(74, 0), (75, 1), (90, 2), (105, 3)] {
+            s.db.live[0].days.get_mut(&10).unwrap().input = input;
+            assert_eq!(pressure(&s), expected);
+        }
+        s.db.settings.smart_orb = false;
+        assert_eq!(pressure(&s), 0);
+        s.db.settings.smart_orb = true;
+        s.db.live[0].hidden = true;
+        assert_eq!(pressure(&s), 0);
+        s.db.live[0].hidden = false;
+        s.db.live[0].token_cap = 0;
+        assert_eq!(pressure(&s), 0);
+    }
+
+    #[test]
     fn both_orb_palettes_have_the_same_frame_grid() {
         autoreleasepool(|_| {
             for bytes in [
@@ -180,6 +267,8 @@ mod tests {
                     "contentsRect"
                 ))),
                 running: Cell::new(0),
+                level: Cell::new(0),
+                light: Cell::new(false),
             };
             let size = NSSize::new(anim::HANDLE_WIDTH, anim::HANDLE_CANVAS);
             let mut a = anim::Anim::at_dot();

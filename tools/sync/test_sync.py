@@ -95,6 +95,55 @@ class SyncTests(unittest.TestCase):
         self.c.scan()
         self.assertEqual(sum(map(sum, self.c.totals().values())), 12)
 
+    def test_activity_uses_latest_distinct_response_not_scan_time(self):
+        now = int(sync.time.time())
+        v = (10, 5, 0, 0)
+        self.c.timed("codex", "a", "r1", "small", (now - 10) * 1000, v)
+        self.c.timed("codex", "b", "r1", "small", now, v)  # copied response
+        self.c.timed("codex", "a", "r2", "small", now - 30, v)
+        self.c.timed("codex", "a", "r3", "large", now - 20, v)
+        self.c.put("codex", "a", "mirror", "small", sync.day(now - 10), v, True, ts=now)
+        cur = sync.snapshot(self.c.totals())
+        times = {"Codex · small": now - 10, "Codex · large": now - 20}
+        self.assertEqual(self.c.last_activity, times)
+        self.assertTrue(sync.publish(cur, True, times))
+        path = self.root / "usage.json"
+        ledger = sync.read_json(path)
+        self.assertEqual({m["name"]: m["last_activity"] for m in ledger["live"]}, times)
+        ledger["live"][0]["last_activity"] = now
+        sync.atom(path, ledger)
+        self.assertFalse(sync.publish(cur, activity=times))
+        self.assertEqual(sync.read_json(path), ledger)
+
+    def test_v2_upgrade_backfills_activity_without_replaying_usage(self):
+        p = self.root / ".pi/agent/sessions/test/test.jsonl"
+        p.parent.mkdir(parents=True)
+        msg = dict(
+            id="x", timestamp=NOW,
+            message=dict(role="assistant", model="small", usage=dict(input=5)),
+        )
+        p.write_text(json.dumps(msg) + "\n")
+        db = sqlite3.connect(self.root / "sync.sqlite")
+        try:
+            c = sync.Collector(db)
+            c.scan()
+            cur = sync.snapshot(c.totals())
+            db.executescript("DROP TABLE activity; PRAGMA user_version=2;")
+        finally:
+            db.close()
+        sync.publish(cur, True)
+        path = self.root / "usage.json"
+        ledger = sync.read_json(path)
+        row = ledger["live"][0]
+        row.update(hidden=True, token_cap=500)
+        sync.atom(path, ledger)
+        with patch.object(sync, "notify"), patch.object(sync.sys, "argv", ["sync.py"]):
+            self.assertEqual(sync.main(), 0)
+            self.assertEqual(sync.main(), 0)
+        row["last_activity"] = int(sync.dt.datetime.fromisoformat(NOW).timestamp())
+        self.assertEqual(sync.read_json(path), ledger)
+        self.assertEqual(sync.read_json(sync.STATE), cur)
+
     def test_ledger(self):
         p = self.root / "usage.json"
         p.write_text(json.dumps(dict(settings={"display": "Tokens"}, live=[])))

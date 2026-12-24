@@ -13,12 +13,17 @@ APP = HOME / "Library/Application Support/TokenRail"
 EPOCH = dt.date(1970, 1, 1)
 
 
-def day(t):
+def unix_seconds(t):
     if isinstance(t, str):
         t = dt.datetime.fromisoformat(t).timestamp()
     if not t:
-        return -1
-    return (dt.date.fromtimestamp(t / 1000 if t > 1e11 else t) - EPOCH).days
+        return 0
+    return int(t / 1000 if t > 1e11 else t)
+
+
+def day(t):
+    t = unix_seconds(t)
+    return (dt.date.fromtimestamp(t) - EPOCH).days if t else -1
 
 
 TODAY = day(time.time())
@@ -80,12 +85,14 @@ class Collector:
         CREATE TABLE IF NOT EXISTS events(eid TEXT PRIMARY KEY,src TEXT,sid TEXT,label TEXT,d INT,
             inp INT,outp INT,cache INT,writes INT,secondary INT) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS coverage ON events(src,sid,d,secondary);
+        CREATE TABLE IF NOT EXISTS activity(eid TEXT PRIMARY KEY, ts INT) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS files(k TEXT PRIMARY KEY,stamp TEXT,pos INT,ctx TEXT,seen INT);
         """)
         self.errors = collections.Counter()
         self.scanned = collections.Counter()
         self.changed = False
         self.grok_models = {}
+        self.last_activity = {}
         self.codex_window = None
         for path in HOME.glob(".grok/sessions/**/events.jsonl"):
             if (path.parent / "usage.json").exists() or day(
@@ -111,9 +118,15 @@ class Collector:
             except (OSError, ValueError):
                 self.errors["grok metadata"] += 1
         self.new_day = db.execute("DELETE FROM events WHERE d<?", (START,)).rowcount
+        if self.new_day:
+            db.execute("DELETE FROM activity WHERE eid NOT IN (SELECT eid FROM events)")
         db.execute("DELETE FROM files WHERE seen<?", (START,))
 
-    def put(self, src, sid, uid, m, d, v, secondary=False):
+    def timed(self, src, sid, uid, m, timestamp, v):
+        ts = unix_seconds(timestamp)
+        self.put(src, sid, uid, m, day(ts), v, ts=ts)
+
+    def put(self, src, sid, uid, m, d, v, secondary=False, *, ts=0):
         if (
             not START <= d <= TODAY
             or not all(type(n) == int and 0 <= n <= 10**12 for n in v)
@@ -123,13 +136,22 @@ class Collector:
         label = NAMES.get(src, model(src)) + " · " + model(m)
         if len(label.encode()) > 155:
             return
-        self.db.execute(
+        eid = key(src, uid, secondary)
+        written = self.db.execute(
             """INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(eid) DO UPDATE SET inp=excluded.inp,outp=excluded.outp,
           cache=excluded.cache,writes=excluded.writes,label=excluded.label
           WHERE excluded.inp+excluded.outp+excluded.cache+excluded.writes > inp+outp+cache+writes""",
-            (key(src, uid, secondary), src, sid, label, d, *v, int(secondary)),
-        )
+            (eid, src, sid, label, d, *v, int(secondary)),
+        ).rowcount
+        # Existing IDs may reappear in copied sessions. Fill missing timestamps
+        # on upgrade, but only advance an existing response for richer counters.
+        if ts and ts <= time.time():
+            self.db.execute(
+                """INSERT INTO activity VALUES(?,?) ON CONFLICT(eid)
+                DO UPDATE SET ts=excluded.ts WHERE ? AND excluded.ts > ts""",
+                (eid, ts, written),
+            )
         self.changed = True
 
     def line(self, src, r, c, fid, stamp):
@@ -184,12 +206,12 @@ class Collector:
                     i -= read + write
                 elif i + o + write == u.get("total_tokens") and i >= read:
                     i -= read
-                self.put(
+                self.timed(
                     src,
                     sid,
                     uid,
                     p.get("model") or c.get("model"),
-                    day(r["timestamp"]),
+                    r["timestamp"],
                     (i, o, read, write),
                 )
         elif src == "claude-code" and r.get("type") == "assistant":
@@ -201,12 +223,12 @@ class Collector:
                 or not (m.get("id") or r.get("requestId"))
             ):
                 return
-            self.put(
+            self.timed(
                 src,
                 key(r.get("sessionId") or fid),
                 (r.get("requestId"), m.get("id")),
                 m.get("model"),
-                day(r["timestamp"]),
+                r["timestamp"],
                 tuple(
                     u.get(k) or 0
                     for k in (
@@ -222,12 +244,12 @@ class Collector:
             and r.get("type") == "PLANNER_RESPONSE"
             and r.get("status") == "DONE"
         ):
-            self.put(
+            self.timed(
                 src,
                 sid,
                 (sid, r["step_index"], r["created_at"]),
                 r.get("model"),
-                day(r["created_at"]),
+                r["created_at"],
                 tuple(
                     r.get(k) or 0
                     for k in (
@@ -243,8 +265,8 @@ class Collector:
             v = counts(u)
             if u.get("totalTokens") == sum(v[:2]) and v[0] >= sum(v[2:]):
                 v = (v[0] - sum(v[2:]), *v[1:])
-            self.put(
-                src, key(r["agentId"]), r["runId"], r.get("model"), day(r["endedAt"]), v
+            self.timed(
+                src, key(r["agentId"]), r["runId"], r.get("model"), r["endedAt"], v
             )
         elif src == "pi":
             if r.get("type") == "session":
@@ -252,12 +274,12 @@ class Collector:
             m = r.get("message") or {}
             u = m.get("usage")
             if m.get("role") == "assistant" and u:
-                self.put(
+                self.timed(
                     src,
                     sid,
                     (r.get("id"), r["timestamp"]),
                     m.get("model"),
-                    day(r["timestamp"]),
+                    r["timestamp"],
                     tuple(
                         u.get(k) or 0
                         for k in ("input", "output", "cacheRead", "cacheWrite")
@@ -266,12 +288,12 @@ class Collector:
         elif src == "copilot":
             p = r.get("data") or {}
             if r.get("type") == "assistant.usage":
-                self.put(
+                self.timed(
                     src,
                     sid,
                     (r.get("id"), r["timestamp"]),
                     p.get("model"),
-                    day(r["timestamp"]),
+                    r["timestamp"],
                     counts(p),
                 )
         elif src == "zeron":
@@ -299,12 +321,12 @@ class Collector:
                     i, o = u["inputTokens"], u["outputTokens"]
                     if i + o == u.get("totalTokens") and i >= read + w:
                         i -= read + w
-                    self.put(
+                    self.timed(
                         src,
                         key(r["sessionId"]),
                         (r["sessionId"], t["turnNumber"], name),
                         name,
-                        day(t["endedAt"]),
+                        t["endedAt"],
                         (i, o, read, w),
                     )
         if src == "gemini":
@@ -312,12 +334,12 @@ class Collector:
                 u = m.get("tokens")
                 if m.get("type") == "gemini" and u:
                     read = u.get("cached", 0)
-                    self.put(
+                    self.timed(
                         src,
                         key(r.get("sessionId") or fid),
                         m.get("id") or (fid, m["timestamp"]),
                         m.get("model"),
-                        day(m["timestamp"]),
+                        m["timestamp"],
                         (
                             u.get("input", 0) - read + u.get("tool", 0),
                             u.get("output", 0) + u.get("thoughts", 0),
@@ -357,11 +379,11 @@ class Collector:
                 pos = row[1]
                 c = json.loads(row[2])
             # Journals omit timestamps. Only assign existing entries to unambiguous days.
-            journal_day = (
-                day(st.st_mtime)
-                if pos or day(st.st_birthtime) == day(st.st_mtime)
-                else None
-            )
+            journal_day = None
+            if src == "zeron" and (
+                pos or day(getattr(st, "st_birthtime", 0)) == day(st.st_mtime)
+            ):
+                journal_day = day(st.st_mtime)
             with zstd.open(p, "rb") if compressed else p.open("rb") as f:
                 if pos:
                     f.seek(pos)
@@ -434,7 +456,7 @@ class Collector:
                 AND json_extract(value,'$.type')=2 AND (json_extract(value,'$.tokenCount.inputTokens')>0
                   OR json_extract(value,'$.tokenCount.outputTokens')>0)"""):
                 sid = k.split(":")[1]
-                self.put("cursor", key(sid), k, m, day(t), (i or 0, o or 0, 0, 0))
+                self.timed("cursor", key(sid), k, m, t, (i or 0, o or 0, 0, 0))
         self.db.execute(
             "INSERT OR REPLACE INTO files VALUES(?,?,?,?,?)",
             (fid, stamp, 0, "{}", TODAY),
@@ -470,12 +492,12 @@ class Collector:
                         if not u or r.get("role", "assistant") != "assistant":
                             continue
                         cache = u.get("cache") or {}
-                        self.put(
+                        self.timed(
                             "opencode",
                             key(sid),
                             mid,
                             r.get("model") or r.get("modelID"),
-                            day(t),
+                            t,
                             (
                                 u.get("input", 0),
                                 u.get("output", 0) + u.get("reasoning", 0),
@@ -504,12 +526,12 @@ class Collector:
                                 0,
                             )
                         )
-                        self.put(
+                        self.timed(
                             "devin",
                             key(sid),
                             (sid, mid),
                             r.get("model") or m,
-                            day(t),
+                            t,
                             v,
                         )
             except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
@@ -565,10 +587,8 @@ class Collector:
                 ) as exc:
                     self.errors[src + " " + type(exc).__name__] += 1
         self.databases()
-        if (
-            any(k.startswith("codex") for k in self.errors)
-            and self.db.execute("PRAGMA user_version").fetchone()[0] == 2
-            and getattr(self, "migrating", False)
+        if getattr(self, "migrating", False) and any(
+            k.startswith("codex") for k in self.errors
         ):
             self.db.rollback()
             raise RuntimeError("Codex rescan incomplete")
@@ -576,14 +596,18 @@ class Collector:
 
     def totals(self):
         # A native session takes precedence over its mirrored Zeron events.
-        return {
-            (n, str(d)): [i, o, r, w]
-            for n, d, i, o, r, w in self.db.execute("""
-          SELECT label,d,sum(inp),sum(outp),sum(cache),sum(writes) FROM events e
+        totals = {}
+        self.last_activity.clear()
+        for n, d, i, o, r, w, ts in self.db.execute("""
+          SELECT label,d,sum(inp),sum(outp),sum(cache),sum(writes),max(ts)
+          FROM events e LEFT JOIN activity USING(eid)
           WHERE secondary=0 OR NOT EXISTS
           (SELECT 1 FROM events n WHERE n.src=e.src AND n.sid=e.sid AND n.d=e.d AND n.secondary=0)
-          GROUP BY label,d ORDER BY d DESC,sum(inp+outp+cache+writes) DESC""")
-        }
+          GROUP BY label,d ORDER BY d DESC,sum(inp+outp+cache+writes) DESC"""):
+            totals[n, str(d)] = [i, o, r, w]
+            if ts:
+                self.last_activity[n] = max(self.last_activity.get(n, 0), ts)
+        return totals
 
 
 FIELDS = ("input", "output", "cached", "write")
@@ -642,7 +666,7 @@ def merge(ledger, prev, cur):
     return ledger
 
 
-def publish(cur, initial=False):
+def publish(cur, initial=False, activity=None):
     path = APP / "usage.json"
     with (APP / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -666,7 +690,15 @@ def publish(cur, initial=False):
         prev = json.loads(STATE.read_bytes()) if STATE.exists() else {}
         if not prev and not initial and not STATE.exists():
             raise RuntimeError("initialize explicitly")
-        if cur == prev and STATE.exists():
+        activity = activity or {}
+        if (
+            cur == prev
+            and STATE.exists()
+            and not any(
+                activity.get(m["name"], 0) > m.get("last_activity", 0)
+                for m in ledger["live"]
+            )
+        ):
             return False
         before = json.loads(path.read_bytes())
         if initial and not STATE.exists():
@@ -678,6 +710,10 @@ def publish(cur, initial=False):
                 )
             atom(ROOT / "original.json", before)
         merge(ledger, prev, cur)
+        for row in ledger["live"]:
+            ts = activity.get(row["name"], 0)
+            if ts > row.get("last_activity", 0):
+                row["last_activity"] = ts
         atom(PENDING, dict(before=before["live"], after=ledger["live"], cur=cur))
         atom(path, ledger)
         atom(STATE, cur)
@@ -1019,11 +1055,15 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         with contextlib.closing(sqlite3.connect(ROOT / "sync.sqlite")) as db:
             c = Collector(db)
-            migrating = db.execute("PRAGMA user_version").fetchone()[0] < 2
-            c.migrating = migrating
-            if migrating:
+            schema = db.execute("PRAGMA user_version").fetchone()[0]
+            c.migrating = schema < 2
+            if c.migrating:
                 db.execute("DELETE FROM events WHERE src='codex' AND secondary=0")
-                db.execute("PRAGMA user_version=2")
+            if schema < 3:
+                # Replay available files once with the same event IDs. Preserve
+                # counters from logs no longer on disk and the old import format.
+                db.execute("DELETE FROM files")
+                db.execute("PRAGMA user_version=3")
                 c.changed = True
             c.scan("--include-zeron" in sys.argv)
             # Avoid a full aggregation during idle polls, including after a restart.
@@ -1039,7 +1079,8 @@ def main():
                 or "--verify" in sys.argv
             ):
                 cur = snapshot(c.totals())
-                if publish(cur, "--init" in sys.argv) or last.get("notifyPending"):
+                changed = publish(cur, "--init" in sys.argv, c.last_activity)
+                if changed or last.get("notifyPending"):
                     atom(status, {"notifyPending": True})
                     notify()
                 counts_by_agent = collections.Counter()
