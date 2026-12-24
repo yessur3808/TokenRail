@@ -1,5 +1,5 @@
 use crate::{
-    anim::{Anim, HoverTarget, resting_size},
+    anim::{Anim, HoverTarget, RAIL_WIDTH, resting_size},
     capture::{
         handle_http_connection, parse_iso_day, sync_extended_roots, sync_roots,
         test_resolve_watch_dirs, watched_directories,
@@ -53,6 +53,7 @@ fn starts_empty_without_demo_data_and_migrates_legacy_demo_setting() {
     let decoded: Store = serde_json::from_str(legacy).unwrap();
     assert_eq!(decoded.settings.source, Source::Live);
     assert!(decoded.settings.auto_capture);
+    assert!(!decoded.settings.minimal);
     assert!(decoded.live.is_empty());
 
     // Verify cost accounting on real live models
@@ -88,7 +89,12 @@ fn pin_survives_hover_and_exit_until_unpinned() {
     s.pin = None;
     s.hide();
     assert_eq!(s.screen, Screen::Dot);
-    for screen in [Screen::Sidebar, Screen::Costs, Screen::Edit(None)] {
+    for screen in [
+        Screen::Sidebar,
+        Screen::Models,
+        Screen::Costs,
+        Screen::Edit(None),
+    ] {
         s.screen = screen;
         s.hide();
         assert_eq!(s.screen, screen);
@@ -282,7 +288,7 @@ fn shell_morphs_smoothly_and_settles_to_idle() {
     s.screen = Screen::Rail;
     a.sync(&s);
     assert!(!a.is_idle());
-    assert_eq!(a.required_canvas(&s), (68.0, 374.0));
+    assert_eq!(a.required_canvas(&s), (RAIL_WIDTH, 228.0));
 
     let mut mid_widths = Vec::new();
     for step in 0..90 {
@@ -296,20 +302,20 @@ fn shell_morphs_smoothly_and_settles_to_idle() {
             break;
         }
     }
-    assert!(mid_widths[0] > 20.0 && mid_widths[0] < 67.0);
+    assert!(mid_widths[0] > 20.0 && mid_widths[0] < RAIL_WIDTH);
     assert!(mid_widths[1] > mid_widths[0]);
     assert!(a.is_idle());
-    assert_eq!(a.shell_w.value, 68.0);
-    assert_eq!(a.effective_rail_alpha(), 1.0);
+    assert_eq!(a.shell_w.value, RAIL_WIDTH);
+    assert_eq!(a.effective_rail_alpha(&s), 1.0);
     assert_eq!(a.effective_dot_alpha(), 0.0);
 
     // Rail -> Settings
     s.screen = Screen::Sidebar;
     a.sync(&s);
     assert!(!a.is_idle());
-    assert_eq!(a.required_canvas(&s), (360.0, 544.0));
+    assert_eq!(a.required_canvas(&s), (360.0, 476.0));
     a.step(0.05);
-    assert!(a.shell_w.value > 70.0 && a.shell_w.value < 355.0);
+    assert!(a.shell_w.value > RAIL_WIDTH && a.shell_w.value < 355.0);
     // Settings content stays hidden until container expands past geometric threshold
     assert!(a.effective_settings_alpha() < 0.25);
 
@@ -340,7 +346,7 @@ fn shell_morphs_smoothly_and_settles_to_idle() {
         }
     }
     assert!(a.is_idle());
-    assert_eq!(a.shell_w.value, 68.0);
+    assert_eq!(a.shell_w.value, RAIL_WIDTH);
     assert_eq!(a.required_canvas(&s), resting_size(&s));
 }
 
@@ -356,10 +362,11 @@ fn hover_card_glides_between_slots_and_clears_when_closed() {
         }
     }
 
-    // Hover slot 0: snaps slot_y to 0 and slides card open
+    // Hover slot 0: aligns card to the first row and slides card open
     s.hover = Some(0);
     a.sync(&s);
-    assert_eq!(a.card_slot_y.value, 0.0);
+    let first = a.card_slot_y.value;
+    assert!(first < 0.);
     assert_eq!(a.card_curr, Some(0));
     for _ in 0..100 {
         if !a.step(1.0 / 120.0) {
@@ -376,7 +383,7 @@ fn hover_card_glides_between_slots_and_clears_when_closed() {
     assert_eq!(a.card_curr, Some(2));
     assert_eq!(a.card_swap.value, 0.0);
     a.step(0.06);
-    assert!(a.card_slot_y.value > 10.0 && a.card_slot_y.value < 170.0);
+    assert!(a.card_slot_y.value > first && a.card_slot_y.value < a.card_slot_y.target);
     assert!(a.card_swap.value > 0.0 && a.card_swap.value < 1.0);
 
     for _ in 0..120 {
@@ -385,7 +392,7 @@ fn hover_card_glides_between_slots_and_clears_when_closed() {
         }
     }
     assert!(a.is_idle());
-    assert_eq!(a.card_slot_y.value, 176.0);
+    assert_eq!(a.card_slot_y.value, -22.0);
     assert_eq!(a.card_prev, None);
 
     // Unhover: smoothly retracts and clears card_curr once settled
@@ -451,6 +458,7 @@ fn settings_segments_and_tabs_animate_smoothly() {
         HoverTarget::Currency,
         HoverTarget::AutoCapture,
         HoverTarget::Verbose,
+        HoverTarget::Minimal,
         HoverTarget::Update,
         HoverTarget::CostRow(1),
         HoverTarget::None,
@@ -1147,29 +1155,372 @@ fn settings_reserve_selected_slots_during_discovery_and_respect_removal() {
 
 #[test]
 fn all_eight_hover_cards_fit_and_animation_stops() {
-    use crate::anim::{card_dimensions, rail_slots_height};
+    use crate::anim::{CARD_GAP, CARD_WIDTH, card_height};
     let mut s = State::load(Store::default(), 100);
     s.db.settings.source = Source::Manual;
     let mut a = Anim::at_dot();
     for n in 0..MAX_RAIL {
         s.db.manual.push(Model::new(format!("Test {n}")));
-        for verbose in [false, true] {
-            s.db.settings.verbose = verbose;
-            let (width, height) = card_dimensions(verbose);
-            for idx in 0..=n {
-                s.hover = Some(idx);
-                a.sync(&s);
-                for _ in 0..180 {
-                    if !a.step(1.0 / 120.0) {
-                        break;
+        for minimal in [false, true] {
+            s.db.settings.minimal = minimal;
+            for verbose in [false, true] {
+                s.db.settings.verbose = verbose;
+
+                for idx in 0..=n {
+                    s.hover = Some(idx);
+                    a.sync(&s);
+                    for _ in 0..180 {
+                        if !a.step(1.0 / 120.0) {
+                            break;
+                        }
                     }
+                    assert!(a.is_idle());
+                    assert_eq!(a.card_curr, Some(idx));
+                    let (w, h) = a.required_canvas(&s);
+                    assert_eq!(
+                        w,
+                        crate::anim::rail_layout(&s).width + CARD_WIDTH + CARD_GAP
+                    );
+                    assert_eq!(a.effective_rail_alpha(&s), 1.0);
+                    assert!(a.card_slot_y.value >= -h / 2.);
+                    assert!(a.card_slot_y.value + card_height(&s, idx) <= h / 2.);
                 }
-                assert!(a.is_idle());
-                assert_eq!(a.card_curr, Some(idx));
-                assert_eq!(a.required_canvas(&s).0, width + 68.0);
-                assert!(a.card_slot_y.value >= 0.0);
-                assert!(a.card_slot_y.value + height <= rail_slots_height(&s));
             }
         }
     }
+}
+
+#[test]
+fn account_limits_and_cache_reads_are_independent_of_token_period() {
+    use crate::model::{AccountWindow, WindowKind};
+    let mut m = Model::new("Claude Code · test".into());
+    m.imported = true;
+    m.token_cap = 0;
+    m.days.insert(
+        100,
+        Usage {
+            input: 500,
+            output: 2_000,
+            cached: 8_000,
+            write: 1_500,
+            ..Usage::default()
+        },
+    );
+    let s = m.summary(100, Period::Today);
+    assert_eq!(s.headline(), 4_000);
+    assert_eq!(s.tokens, 12_000);
+    assert_eq!(s.percent(), "—");
+    assert_eq!(s.left(Settings::default()), "—");
+    assert!((s.cache_hit_rate().unwrap() - 0.8).abs() < 0.001);
+    let q = AccountWindow {
+        used: 0.05,
+        window: WindowKind::Session,
+        reset: 100,
+        valid_until: 40,
+        weekly: Some(0.08),
+    };
+    assert!(!q.fresh(40));
+    assert!(q.fresh(39));
+    m.account = Some(q);
+    let mut total = Summary::default();
+    for period in [Period::Today, Period::Week, Period::Month] {
+        let s = m.summary(100, period);
+        assert_eq!(s.fraction(), 0.05);
+        assert_eq!(s.percent(), "5%");
+        assert_eq!(s.left(Settings::default()), "95%");
+        total.add(s);
+    }
+    assert_eq!(total.percent(), "—");
+    assert_eq!(total.left(Settings::default()), "—");
+    m.token_cap = 20_000;
+    assert_eq!(m.summary(100, Period::Today).percent(), "60%");
+    assert!(!serde_json::to_string(&m).unwrap().contains("account"));
+}
+
+#[test]
+fn models_tab_keeps_individual_choices_across_pages_and_usage_updates() {
+    let day = 100;
+    let mut db = Store::default();
+    for agent in ["First", "Second"] {
+        for n in 0..5 {
+            db.record(
+                day,
+                format!("{agent} · demo-{n}"),
+                Usage {
+                    input: 10,
+                    ..Usage::default()
+                },
+            )
+            .unwrap();
+        }
+    }
+    let mut draft = State::load(db.clone(), day);
+    draft.screen = Screen::Models;
+    let mut anim = Anim::at_dot();
+    anim.sync(&draft);
+    assert_eq!(anim.models_tab_t.value, 1.);
+    assert_eq!(resting_size(&draft), (360., 476.));
+    assert_eq!(draft.visible(), 0..5);
+    draft.toggle_rail_visibility(3).unwrap();
+    anim.sync(&draft);
+    anim.step(0.04);
+    assert!((0.01..0.99).contains(&anim.row_enabled[3].value));
+    draft.change_page(1);
+    anim.sync(&draft);
+    assert_eq!(draft.visible(), 5..10);
+    assert_eq!(anim.row_enabled[3].value, 0.);
+    draft.toggle_rail_visibility(8).unwrap();
+    assert!(draft.toggle_rail_visibility(9).is_err());
+    draft.screen = Screen::Costs;
+    anim.sync(&draft);
+    assert_eq!(anim.row_enabled[3].value, 1.);
+    assert_eq!(anim.settings_prev, Some(Screen::Models));
+    assert!(!db.live[3].hidden);
+    db.record(
+        day,
+        "First · demo-3".into(),
+        Usage {
+            output: 12,
+            ..Usage::default()
+        },
+    )
+    .unwrap();
+    draft.save_into(&mut db);
+    let restored = State::load(
+        serde_json::from_slice(&serde_json::to_vec(&db).unwrap()).unwrap(),
+        day,
+    );
+    assert!(restored.rail_visible().eq([0, 1, 2, 4, 5, 6, 7, 8]));
+    assert_eq!(
+        restored
+            .db
+            .live
+            .iter()
+            .map(|m| m.summary(day, Period::Today).tokens)
+            .sum::<u64>(),
+        112
+    );
+}
+
+#[test]
+fn hidden_manual_models_can_be_restored_without_affecting_live_models() {
+    let mut db = sample_store(100);
+    db.manual = db.live.clone();
+    db.settings.source = Source::Manual;
+    let mut draft = State::load(db.clone(), 100);
+    draft.screen = Screen::Models;
+    for i in 0..3 {
+        draft.toggle_rail_visibility(i).unwrap();
+    }
+    draft.save_into(&mut db);
+    let mut restored = State::load(db.clone(), 100);
+    assert_eq!(restored.rail_visible().count(), 0);
+    assert_eq!(restored.visible(), 0..3);
+    restored.toggle_rail_visibility(2).unwrap();
+    restored.save_into(&mut db);
+    assert!(db.manual[0].hidden && !db.manual[2].hidden);
+    assert!(db.live.iter().all(|m| !m.hidden));
+}
+
+#[test]
+fn imported_labels_distinguish_sources_and_modes_without_changing_ids() {
+    for (raw, title, source) in [
+        ("Cursor · gemini-4-neon", "Gemini 4 Neon", "Cursor"),
+        (
+            "Antigravity · gemini-4-neon-high",
+            "Gemini 4 Neon",
+            "Antigravity · High",
+        ),
+        (
+            "Antigravity · gemini-4-neon-medium",
+            "Gemini 4 Neon",
+            "Antigravity · Medium",
+        ),
+        ("Codex · gpt-6.3-astra", "GPT-6.3 Astra", "Codex"),
+        ("Claude Code · claude-opus-5-5", "Opus 5.5", "Claude Code"),
+        ("Codex · codex-auto-review", "Auto-review", "Codex"),
+    ] {
+        let mut m = Model::new(raw.into());
+        m.imported = true;
+        assert_eq!(m.display_labels(), (title.to_string(), source.to_string()));
+        assert_eq!(m.name, raw);
+    }
+    let m = Model::new("my-local-モデル".into());
+    assert_eq!(m.display_labels(), (m.name, String::new()));
+}
+
+#[test]
+fn idle_card_collapses_breakdown_but_cache_only_activity_still_expands() {
+    let mut s = State::load(Store::default(), 100);
+    s.db.settings.verbose = true;
+    let mut idle = Model::new("Agent · idle".into());
+    idle.imported = true;
+    idle.token_cap = 0;
+    let mut cached = idle.clone();
+    cached.name = "Agent · cached".into();
+    cached.days.insert(
+        100,
+        Usage {
+            cached: 500,
+            ..Usage::default()
+        },
+    );
+    s.db.live.extend([idle, cached]);
+    let mut a = Anim::at_dot();
+    for (idx, verbose, expected) in [(0, true, 128.), (1, true, 184.), (1, false, 128.)] {
+        s.db.settings.verbose = verbose;
+        s.hover = Some(idx);
+        a.sync(&s);
+        for _ in 0..180 {
+            let (_, h) = a.required_canvas(&s);
+            assert!(a.card_slot_y.value >= -h * 0.5);
+            assert!(a.card_slot_y.value + a.card_h.value <= h * 0.5);
+            if !a.step(1. / 120.) {
+                break;
+            }
+        }
+        assert!(a.is_idle());
+        assert_eq!(a.card_h.value, expected);
+    }
+}
+
+fn antigravity_mode(id: &str, input: u64) -> Model {
+    let mut m = Model::new(format!("Antigravity · gemini-4-{id}"));
+    m.imported = true;
+    m.token_cap = 0;
+    m.days.insert(
+        100,
+        Usage {
+            input,
+            cached: 2 * input,
+            ..Usage::default()
+        },
+    );
+    m
+}
+
+#[test]
+fn antigravity_groups_only_shown_modes_for_the_selected_period() {
+    let mut s = State::load(Store::default(), 100);
+    let high = antigravity_mode("neon-high", 0);
+    let mut medium = antigravity_mode("neon-medium", 50);
+    medium.days.insert(
+        98,
+        Usage {
+            output: 4,
+            write: 10,
+            ..Usage::default()
+        },
+    );
+    let mut cursor = antigravity_mode("neon", 40);
+    cursor.name = "Cursor · gemini-4-neon".into();
+    s.db.live = vec![high, cursor, medium, antigravity_mode("carbon-medium", 90)];
+    assert!(s.rail_visible().eq([0, 1, 3]));
+    assert_eq!(s.rail_summary(0).headline(), 50);
+    assert_eq!(s.rail_summary(0).tokens, 150);
+    assert_eq!(s.rail_summary(1).headline(), 40);
+    assert_eq!(s.rail_summary(3).headline(), 90);
+    s.db.settings.period = Period::Week;
+    s.db.settings.verbose = true;
+    assert_eq!(s.rail_summary(0).headline(), 64);
+    assert_eq!(crate::anim::card_height(&s, 0), 184.);
+    s.toggle_rail_visibility(2).unwrap();
+    assert_eq!(s.rail_summary(0).headline(), 0);
+    assert_eq!(crate::anim::card_height(&s, 0), 128.);
+    assert_eq!(s.db.live[2].summary(100, Period::Week).headline(), 64);
+    s.toggle_rail_visibility(2).unwrap();
+    s.toggle_rail_visibility(0).unwrap();
+    assert!(s.rail_visible().eq([1, 2, 3]));
+    assert_eq!(s.rail_summary(2).headline(), 64);
+}
+
+#[test]
+fn antigravity_modes_take_one_slot_until_given_a_separate_budget() {
+    let mut db = Store::default();
+    db.live.push(antigravity_mode("neon-high", 30));
+    for i in 1..MAX_RAIL {
+        db.live.push(Model::new(format!("Other {i}")));
+    }
+    db.live.push(antigravity_mode("neon-medium", 20));
+    db.live.push(antigravity_mode("carbon-medium", 40));
+    let mut s = State::load(db, 100);
+    assert_eq!(s.rail_visible().count(), MAX_RAIL);
+    assert_eq!(s.rail_summary(0).headline(), 50);
+    assert!(s.db.live[MAX_RAIL + 1].hidden);
+    s.toggle_rail_visibility(MAX_RAIL).unwrap();
+    s.toggle_rail_visibility(MAX_RAIL).unwrap();
+    let fields = ["0", "100", "0", "0", "0", "0"].map(String::from);
+    assert!(s.apply(Some(MAX_RAIL), &fields).is_err());
+    assert_eq!(s.rail_summary(0).headline(), 50);
+    s.toggle_rail_visibility(1).unwrap();
+    s.apply(Some(MAX_RAIL), &fields).unwrap();
+    assert_eq!(s.rail_summary(0).headline(), 30);
+    assert_eq!(s.rail_summary(MAX_RAIL).percent(), "60%");
+    assert_eq!(s.rail_visible().count(), MAX_RAIL);
+}
+
+#[test]
+fn minimal_view_round_trips_without_changing_counters_or_hover_details() {
+    let mut db = Store::default();
+    let mut cursor = antigravity_mode("neon", 30);
+    cursor.name = "Cursor · gemini-4-neon".into();
+    let mut carbon = antigravity_mode("carbon-medium", 20);
+    carbon.hidden = true;
+    db.live = vec![
+        cursor,
+        antigravity_mode("neon-high", 60),
+        antigravity_mode("neon-medium", 40),
+        carbon,
+    ];
+    db.settings.verbose = true;
+    let mut draft = State::load(db.clone(), 100);
+    let full = resting_size(&draft);
+    draft.screen = Screen::Sidebar;
+    let mut a = Anim::at_dot();
+    a.sync(&draft);
+    assert_eq!(a.minimal_t.value, 0.);
+    draft.db.settings.minimal = true;
+    a.sync(&draft);
+    for _ in 0..180 {
+        if !a.step(1. / 120.) {
+            break;
+        }
+    }
+    assert!(a.is_idle());
+    assert_eq!(a.minimal_t.value, 1.);
+    draft.save_into(&mut db);
+    let mut s = State::load(
+        serde_json::from_slice(&serde_json::to_vec(&db).unwrap()).unwrap(),
+        100,
+    );
+    // The companion file provides this flag separately on each load.
+    for m in &mut s.db.live {
+        m.imported = true;
+    }
+    assert!(s.db.settings.minimal && s.db.settings.verbose);
+    assert!(s.db.live[3].hidden);
+    assert!(s.rail_visible().eq([0, 1]));
+    assert_eq!(s.rail_summary(1).headline(), 100);
+    for display in [Display::Percent, Display::Money, Display::Tokens] {
+        s.db.settings.display = display;
+        let compact = resting_size(&s);
+        let width = if display == Display::Money {
+            134.0
+        } else {
+            104.0
+        };
+        assert_eq!(compact, (width, 48.0 + 58.0 * 2.0 + 24.0));
+        a.sync(&s);
+        for _ in 0..180 {
+            if !a.step(1. / 120.) {
+                break;
+            }
+        }
+        assert!(a.is_idle());
+        assert_eq!(a.shell_w.value, width);
+        assert_eq!(a.effective_rail_alpha(&s), 1.0);
+    }
+    s.db.settings.minimal = false;
+    assert_eq!(resting_size(&s), full);
+    assert_eq!(s.db.models()[1].display_labels().0, "Gemini 4 Neon");
 }

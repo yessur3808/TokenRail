@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TokenRail
+Comment=Track AI token usage, costs and budgets
+Exec=/usr/bin/tokenrail
+Icon=tokenrail
+Terminal=false
+Categories=Utility;Development;
+Keywords=AI;tokens;Claude;Codex;costs;

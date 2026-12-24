@@ -158,3 +158,58 @@ fn agents_command_reports_detected_local_agents_and_syncs_pi_and_cline() {
 
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn companion_claims_default_logs_and_reports_quota_without_counting_cache_twice() {
+    use std::fs;
+    let home = std::env::temp_dir().join(format!("tokenrail-companion-{}", std::process::id()));
+    let store = home.join("store");
+    let logs = home.join(".claude/projects/test");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&store).unwrap();
+    fs::write(
+        logs.join("session.jsonl"),
+        r#"{"type":"assistant","message":{"id":"copy","model":"demo","usage":{"input_tokens":10}}}
+"#,
+    )
+    .unwrap();
+    fs::write(store.join("usage.json"),r#"{"live":[{"name":"Claude Code · demo","hidden":true,"token_cap":0,"daily":0,"rates":[0,0,0,0],"days":{}}]}"#).unwrap();
+    let sidecar = store.join("account-usage.json");
+    fs::write(&sidecar,r#"{"Claude Code · demo":{"used":0.25,"window":"Session","reset":4102444800,"valid_until":4102444800}}"#).unwrap();
+    let run = |action: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_tokenrail"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("TOKENRAIL_HOME", &store)
+            .arg(action)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(run("sync").contains("0 log files"));
+    let status = run("status");
+    assert_eq!(status.lines().count(), 1);
+    assert!(status.contains("Session 25% used"));
+    assert!(!status.contains("hidden"));
+    let verbose = Command::new(env!("CARGO_BIN_EXE_tokenrail"))
+        .env("TOKENRAIL_HOME", &store)
+        .args(["status", "--verbose"])
+        .output()
+        .unwrap();
+    assert!(verbose.status.success());
+    assert!(
+        String::from_utf8(verbose.stdout)
+            .unwrap()
+            .contains("hidden")
+    );
+    fs::write(
+        &sidecar,
+        r#"{"Claude Code · demo":{"used":0.25,"window":"Session","reset":1,"valid_until":1}}"#,
+    )
+    .unwrap();
+    assert!(run("status").contains("No quota data"));
+    fs::remove_file(&sidecar).unwrap();
+    assert!(run("sync").contains("1 log files"));
+    fs::remove_dir_all(home).unwrap();
+}

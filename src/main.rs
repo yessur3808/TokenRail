@@ -1,10 +1,13 @@
 #[cfg(any(test, target_os = "macos"))]
 mod anim;
 mod capture;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
 mod model;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 mod state;
 mod storage;
 #[cfg(test)]
@@ -29,9 +32,14 @@ fn run() -> Result<(), String> {
         None | Some("-psn_0_0") => {
             #[cfg(target_os = "macos")]
             mac::launch();
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
+            linux::launch()?;
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             return Err("The sidebar requires macOS. Try --help for feed commands.".into());
         }
+        #[cfg(target_os = "linux")]
+        Some("desktop-data") => linux::desktop(args.next().as_deref())?,
+        Some("--version" | "-V") => println!("TokenRail {}", env!("CARGO_PKG_VERSION")),
         Some("record" | "tap" | "devin") => {
             let devin = command.as_deref() == Some("devin");
             let alias = args.next();
@@ -85,6 +93,31 @@ fn run() -> Result<(), String> {
             let verbose = verbose_flag || db.settings.verbose;
             for m in &db.live {
                 let s = m.summary(today(), db.settings.period);
+                if s.managed {
+                    let mut quota = s.quota_label();
+                    if let Some(q) = s.account {
+                        quota.push_str(&format!(" used · resets {}", q.reset_label()));
+                        if let Some(w) = q.weekly {
+                            quota.push_str(&format!(" · Week {:.1}%", 100.0 * w));
+                        }
+                    }
+                    if verbose && m.hidden {
+                        quota.push_str(" · hidden");
+                    }
+                    println!(
+                        "{}\t{} new tokens\t{}\t{} total · {} input · {} output · {} cache read · {} cache write\t{} spent",
+                        m.name,
+                        s.headline(),
+                        quota,
+                        s.tokens,
+                        s.input,
+                        s.output,
+                        s.cached,
+                        s.write,
+                        db.settings.money(s.spent)
+                    );
+                    continue;
+                }
                 let mut extras = Vec::new();
                 if verbose {
                     extras.push(format!(
@@ -204,7 +237,7 @@ fn run() -> Result<(), String> {
             update::run_cli_update(force)?;
         }
         Some("--help" | "-h") => println!(
-            "tokenrail                 Open the macOS sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail sync            Import local agent logs and discover Ollama/LM Studio models\ntokenrail agents          List supported local agents and detected log paths\ntokenrail serve [PORT]    Run localhost HTTP collector on 127.0.0.1 (default 4319)\ntokenrail status [-v]     Show live totals, add --verbose for breakdown and visibility\ntokenrail update          Download and install the latest macOS release"
+            "tokenrail                 Open the desktop sidebar\ntokenrail record [MODEL]  Read one usage response from stdin\ntokenrail tap [MODEL]     Also forward that response to stdout\ntokenrail devin RATE CAP  Import daily ACU totals from stdin\ntokenrail sync            Import local agent logs and discover Ollama/LM Studio models\ntokenrail agents          List supported local agents and detected log paths\ntokenrail serve [PORT]    Run localhost HTTP collector on 127.0.0.1 (default 4319)\ntokenrail status [-v]     Show live totals, add --verbose for breakdown and visibility\ntokenrail update          Download and install the latest macOS release"
         ),
         _ => return Err("Unknown command. Try --help.".into()),
     }

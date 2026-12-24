@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TokenRail — AI usage at a glance for Mac</title>
+  <meta name="description" content="Track AI tokens, costs and budgets from the edge of your Mac screen. Watch the 20-second walkthrough and try TokenRail’s Minimal view.">
+  <meta name="theme-color" content="#08090e">
+  <meta property="og:title" content="TokenRail for Mac — Your AI usage, at a glance.">
+  <meta property="og:description" content="Check tokens, costs and budgets without leaving your editor.">
+  <meta property="og:image" content="https://yessur3808.github.io/TokenRail/assets/tokenrail.jpg">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/TokenRail.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="apple" viewBox="0 0 24 24"><path d="M17.1 1c.2 1.4-.5 2.9-1.4 3.9-.9 1-2.2 1.8-3.5 1.7-.2-1.4.5-2.8 1.4-3.8C14.5 1.9 16 1.1 17.1 1ZM21 17c-.5 1.3-.8 1.9-1.5 3-1 1.6-2.1 3.1-3.7 3.1-1.5.1-2-1-3.9-1-1.8 0-2.4 1-3.9 1-1.5.1-2.7-1.7-3.7-3.2C1.6 15.8 1.2 11 3.2 8.5c1.3-1.7 3.2-2.2 4.7-2.2 1.7 0 2.8 1 4.2 1 1.3 0 2.2-1 4.2-1 1.3 0 3.2.5 4.5 2.2-4 2.3-3.3 7.1.2 8.5Z"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4.6a1.5 1.5 0 0 1 2.3-1.3l12 7.4a1.5 1.5 0 0 1 0 2.6l-12 7.4A1.5 1.5 0 0 1 6 19.4Z"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8"><path d="m10 2-.6 2.1-2 .9-2-.9-2.6 3.7 1.6 1.7-.2 2.3-2 1.4 1.5 4.2 2.3-.1L7.8 19l.2 2.2 4.3.8 1-2.1 2.3-.6 2 1.1 3-3.2-1.1-2 .7-2.1 2.1-1.1-.8-4.4-2.4-.1-1.5-1.7.2-2.2-4-1.6-1.5 1.5Z" stroke-linejoin="round"/><circle cx="12" cy="12" r="3.5"/></g></symbol>
+  </svg>
+  <header class="wrap">
+    <a class="brand" href="./"><img width="43" height="43" src="assets/TokenRail.svg" alt="">TokenRail</a>
+    <nav aria-label="Main">
+      <a href="#walkthrough">Walkthrough</a>
+      <a href="#faq">FAQ</a>
+      <a class="github" href="https://github.com/yessur3808/TokenRail">GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="headline">
+      <div class="wrap stage">
+        <div class="intro">
+          <h1 id="headline">Your AI usage,<br><span>at a glance.</span></h1>
+          <p>Hover at the edge of your Mac screen to check tokens, costs and limits across your AI tools.</p>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip"><svg aria-hidden="true"><use href="#apple"/></svg>Download for Mac</a>
+            <a class="button secondary" href="assets/tokenrail.mp4" data-time="0"><svg aria-hidden="true"><use href="#play"/></svg>Watch demo <small>0:20</small></a>
+          </div>
+          <div class="compat">macOS 13+ <b>·</b> Apple silicon &amp; Intel <b>·</b> <a href="#versions">Preview vs. release</a></div>
+        </div>
+        <div class="preview" role="group" aria-label="Interactive Minimal view preview with sample data">
+          <div class="rail">
+            <div class="rail-top">Usage <button type="button" id="settings" aria-label="Choose visible models" aria-expanded="false" aria-controls="models"><svg aria-hidden="true"><use href="#gear"/></svg></button></div>
+            <div id="rows"></div>
+          </div>
+          <div class="card" id="info" aria-live="polite" aria-atomic="true"></div>
+          <div class="card" id="models" hidden>
+            <strong>Show on rail</strong>
+            <div id="toggles"></div>
+          </div>
+          <div class="hint">Try the rings <b>·</b> Sample data</div>
+          <noscript><img src="assets/tokenrail.jpg" alt="Sample TokenRail usage rings in Minimal view"></noscript>
+        </div>
+      </div>
+    </section>
+    <section class="tools" aria-label="Supported tools">
+      <div class="wrap">
+        <span><img src="assets/openai.svg" alt="">Codex</span>
+        <span><img src="assets/claude.svg" alt="">Claude Code</span>
+        <span><img src="assets/gemini.svg" alt="">Gemini</span>
+        <span><img src="assets/cursor.svg" alt="">Cursor</span>
+        <span><img src="assets/antigravity-color.svg" alt="">Antigravity</span>
+        <span><img src="assets/ollama.svg" alt="">Ollama</span>
+      </div>
+    </section>
+    <section id="walkthrough" class="wrap split">
+      <div>
+        <h2>See it in action.</h2>
+        <p>The 20-second tour shows Minimal view with sample data from the <a href="https://github.com/yessur3808/TokenRail#build-from-source">source build</a>.</p>
+        <div class="chapters">
+          <a href="assets/tokenrail.mp4#t=5.5" data-time="5.5"><span>0:05</span>Check when limits reset<svg aria-hidden="true"><use href="#play"/></svg></a>
+          <a href="assets/tokenrail.mp4#t=9.5" data-time="9.5"><span>0:09</span>Compare Gemini across tools<svg aria-hidden="true"><use href="#play"/></svg></a>
+          <a href="assets/tokenrail.mp4#t=13" data-time="13"><span>0:13</span>Choose which models appear<svg aria-hidden="true"><use href="#play"/></svg></a>
+        </div>
+      </div>
+      <a class="poster" href="assets/tokenrail.mp4" data-time="0" aria-label="Play the 20-second walkthrough">
+        <img src="assets/tokenrail.jpg" loading="lazy" width="1920" height="1080" alt="TokenRail for Mac in Minimal view">
+        <span><svg aria-hidden="true"><use href="#play"/></svg></span>
+      </a>
+    </section>
+    <section class="wrap split" id="faq">
+      <h2>Questions?</h2>
+      <div>
+        <details id="versions">
+          <summary>Which version shows the new rail?</summary>
+          <p>The demo shows the <a href="https://github.com/yessur3808/TokenRail#build-from-source">current source build</a>. The Mac download links to the <a href="https://github.com/yessur3808/TokenRail/releases/latest">latest release</a>. Version 0.7.0 predates Minimal view, the Models tab and Zeron sync.</p>
+        </details>
+        <details>
+          <summary>How do I get started?</summary>
+          <p>Unzip TokenRail, move it into Applications and open it. Hover over the dot halfway down the right edge of your main display. Click a model to keep its details open. The app is ad hoc signed and isn’t notarized by Apple. See the <a href="https://github.com/yessur3808/TokenRail#install">installation guide</a> for verification instructions.</p>
+        </details>
+        <details>
+          <summary>Which tools can I track?</summary>
+          <p>TokenRail reads local logs from Claude Code, Codex CLI, Gemini CLI and <a href="https://github.com/yessur3808/TokenRail#connect-a-model">other agents</a>. For Cursor and Antigravity, use the optional <a href="https://github.com/yessur3808/TokenRail/tree/main/tools/zeron">Zeron helper</a>. For Ollama, send the response through <code>tokenrail tap</code> to record usage.</p>
+        </details>
+        <details>
+          <summary>What do the rings measure?</summary>
+          <p>Set a daily spending or token budget to see how much you’ve used. For imported models without a budget, Zeron can supply a shared account percentage and reset time. Antigravity combines reasoning modes under one model and shows new tokens when quota data is unavailable.</p>
+        </details>
+        <details>
+          <summary>Where does my data go?</summary>
+          <p>TokenRail saves counts, model names and preferences on your Mac. It reads supported local logs for usage and doesn’t save your prompts or replies. You can turn off Auto-capture in Sidebar settings.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="./"><img width="34" height="34" src="assets/TokenRail.svg" alt="">TokenRail</a>
+    <a href="https://github.com/yessur3808/TokenRail#install">Install guide</a>
+    <a href="https://github.com/yessur3808/TokenRail/releases">Releases</a>
+    <a href="https://github.com/yessur3808/TokenRail#credits">Credits</a>
+  </footer>
+  <dialog id="demo" aria-label="TokenRail walkthrough">
+    <form method="dialog"><button aria-label="Close video" autofocus>×</button></form>
+    <video controls playsinline preload="none" poster="assets/tokenrail.jpg" src="assets/tokenrail.mp4" aria-label="TokenRail demonstration with instrumental music" aria-describedby="transcript"></video>
+    <div id="transcript">Hover at the screen edge to reveal usage rings. Hover over Claude to check its reset time. Gemini’s badges distinguish Cursor and Antigravity. In Models, turn off a row to hide it.</div>
+    <a href="assets/tokenrail.mp4" download>Download video</a>
+  </dialog>
+</body>
+</html>

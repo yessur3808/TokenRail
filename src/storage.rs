@@ -41,8 +41,15 @@ pub fn directory() -> PathBuf {
     std::env::var_os("TOKENRAIL_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").expect("Missing HOME"))
-                .join("Library/Application Support/TokenRail")
+            let home = PathBuf::from(std::env::var_os("HOME").expect("Missing HOME"));
+            #[cfg(target_os = "linux")]
+            return std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| home.join(".local/share"))
+                .join("tokenrail");
+            #[cfg(not(target_os = "linux"))]
+            home.join("Library/Application Support/TokenRail")
         })
 }
 
@@ -51,6 +58,19 @@ pub fn read(dir: &Path) -> Result<Store, String> {
         Ok(data) => {
             let mut db: Store =
                 serde_json::from_slice(&data).map_err(|e| format!("Invalid usage file: {e}"))?;
+            if let Ok(bytes) = fs::read(dir.join("account-usage.json"))
+                && let Ok(view) = serde_json::from_slice::<
+                    std::collections::BTreeMap<String, Option<crate::model::AccountWindow>>,
+                >(&bytes)
+            {
+                let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
+                for m in &mut db.live {
+                    if let Some(q) = view.get(&m.name) {
+                        m.imported = true;
+                        m.account = q.filter(|w| w.fresh(now));
+                    }
+                }
+            }
             db.limit_rail();
             Ok(db)
         }

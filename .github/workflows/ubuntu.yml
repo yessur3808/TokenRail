@@ -1,0 +1,38 @@
+name: Ubuntu
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['src/**', 'tests/**', 'Cargo.*', 'icons/**', 'linux/**', '.github/workflows/ubuntu.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test and build package
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y sqlite3 xvfb xauth dbus-x11 xdotool
+          cargo test --locked
+          linux/package.sh
+      - name: Install package and test desktop capture
+        run: |
+          sudo apt-get install -y ./dist/TokenRail-ubuntu-${{ matrix.arch }}.deb
+          xvfb-run -a dbus-run-session -- bash linux/smoke.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TokenRail-ubuntu-${{ matrix.arch }}
+          path: dist/TokenRail-ubuntu-${{ matrix.arch }}.deb
+          retention-days: 7

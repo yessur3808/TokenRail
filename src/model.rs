@@ -78,7 +78,6 @@ pub enum Currency {
 }
 
 impl Currency {
-    #[cfg(any(test, target_os = "macos"))]
     pub const ALL: &'static [Self] = &[
         Self::Eur,
         Self::Usd,
@@ -107,7 +106,6 @@ impl Currency {
         Self::Zar,
     ];
 
-    #[cfg(any(test, target_os = "macos"))]
     pub const fn code(self) -> &'static str {
         match self {
             Self::Eur => "EUR",
@@ -236,6 +234,9 @@ pub struct Settings {
     /// Show expanded hover cards, token splits, sparklines, and secondary rail metrics.
     #[serde(default)]
     pub verbose: bool,
+    /// Single-line rail rows. Hover details remain independently configurable.
+    #[serde(default)]
+    pub minimal: bool,
 }
 
 impl Default for Settings {
@@ -248,6 +249,7 @@ impl Default for Settings {
             currency: None,
             auto_capture: true,
             verbose: false,
+            minimal: false,
         }
     }
 }
@@ -260,7 +262,6 @@ impl Settings {
         })
     }
 
-    #[cfg(any(test, target_os = "macos"))]
     pub fn set_currency(&mut self, currency: Currency) {
         self.currency = Some(currency);
         self.usd = currency == Currency::Usd;
@@ -300,6 +301,72 @@ pub fn compact(n: u64) -> String {
     n.to_string()
 }
 
+/// A provider limit is shared by models on the account. It is independent of
+/// the selected token-history period and must never be summed across models.
+#[derive(Clone, Copy, Deserialize, Debug)]
+pub struct AccountWindow {
+    pub used: f64,
+    pub window: WindowKind,
+    pub reset: i64,
+    pub valid_until: i64,
+    pub weekly: Option<f64>,
+}
+#[derive(Clone, Copy, Deserialize, Debug)]
+pub enum WindowKind {
+    Week,
+    Session,
+    Cursor,
+    Other,
+    Grok,
+}
+impl AccountWindow {
+    pub fn fresh(self, now: i64) -> bool {
+        self.reset > now && self.valid_until > now && (0.0..=1.0).contains(&self.used)
+    }
+    pub fn label(self) -> &'static str {
+        match self.window {
+            WindowKind::Week => "Week",
+            WindowKind::Session => "Session",
+            WindowKind::Cursor => "Cursor",
+            WindowKind::Other => "Other",
+            WindowKind::Grok => "Grok",
+        }
+    }
+    pub fn reset_label(self) -> String {
+        let t = self.reset as libc::time_t;
+        unsafe {
+            let mut out: libc::tm = std::mem::zeroed();
+            if libc::localtime_r(&t, &mut out).is_null() {
+                return String::new();
+            }
+            format!(
+                "{} {} at {:02}:{:02}",
+                [
+                    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
+                    "Dec"
+                ][out.tm_mon as usize],
+                out.tm_mday,
+                out.tm_hour,
+                out.tm_min
+            )
+        }
+    }
+}
+fn quota_percent(x: f64) -> String {
+    let v = x * 100.0;
+    if v > 0.0 && v < 0.1 {
+        return "<0.1%".into();
+    }
+    if v < 100.0 && v > 99.95 {
+        return ">99.9%".into();
+    }
+    if (v - v.round()).abs() < 0.00001 {
+        format!("{v:.0}%")
+    } else {
+        format!("{v:.1}%")
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Model {
     pub name: String,
@@ -310,8 +377,88 @@ pub struct Model {
     /// When true, the model stays tracked in Token costs & totals but is omitted from the rail.
     #[serde(default)]
     pub hidden: bool,
+    // Refreshed from the companion file, never persisted into usage.json.
+    #[serde(skip)]
+    pub imported: bool,
+    #[serde(skip)]
+    pub account: Option<AccountWindow>,
 }
 impl Model {
+    /// Antigravity records reasoning modes as suffixes on Gemini IDs.
+    /// Preserve the exact ledger rows, especially for independently priced modes.
+    pub fn antigravity_model(&self) -> Option<&str> {
+        if !self.imported || self.daily != 0.0 || self.token_cap != 0 || self.account.is_some() {
+            return None;
+        }
+        let id = self.name.strip_prefix("Antigravity · ")?;
+        if id.starts_with("gemini-")
+            && let Some((base, "low" | "medium" | "high")) = id.rsplit_once('-')
+        {
+            return Some(base);
+        }
+        Some(id)
+    }
+
+    pub fn joins_visible_model(&self, others: &[Model]) -> bool {
+        self.antigravity_model().is_some_and(|base| {
+            others
+                .iter()
+                .any(|m| !m.hidden && m.antigravity_model() == Some(base))
+        })
+    }
+
+    /// Presentation only. Keep the ledger ID intact for matching and editing.
+    pub fn display_labels(&self) -> (String, String) {
+        let Some((agent, id)) = self.name.split_once(" · ") else {
+            return (self.name.clone(), String::new());
+        };
+        if !self.imported {
+            return (id.into(), agent.into());
+        }
+        let mut source = agent.to_string();
+        let mut parts: Vec<_> = id.split('-').collect();
+        if id.starts_with("gemini-") && matches!(parts.last(), Some(&"low" | &"medium" | &"high")) {
+            let mode = parts.pop().unwrap();
+            source.push_str(&format!(" · {}{}", mode[..1].to_uppercase(), &mode[1..]));
+        }
+        if id.starts_with("claude-") && parts.len() >= 3 {
+            parts.remove(0);
+        }
+        if agent == "Codex" && id == "codex-auto-review" {
+            return ("Auto-review".into(), source);
+        }
+        let mut title = String::new();
+        let mut prev = "";
+        for part in parts.into_iter().filter(|p| !p.is_empty()) {
+            if !title.is_empty() {
+                let sep = if prev == "gpt" {
+                    '-'
+                } else if prev.len() == 1
+                    && part.len() == 1
+                    && prev.parse::<u8>().is_ok()
+                    && part.parse::<u8>().is_ok()
+                {
+                    '.'
+                } else {
+                    ' '
+                };
+                title.push(sep);
+            }
+            if part == "gpt" {
+                title.push_str("GPT");
+            } else {
+                let mut chars = part.chars();
+                title.extend(chars.next().unwrap().to_uppercase());
+                title.push_str(chars.as_str());
+            }
+            prev = part;
+        }
+        if title.is_empty() {
+            title = id.into();
+        }
+        (title, source)
+    }
+
     pub fn new(name: String) -> Self {
         Self {
             name,
@@ -320,6 +467,8 @@ impl Model {
             rates: [0.; 4],
             days: BTreeMap::new(),
             hidden: false,
+            imported: false,
+            account: None,
         }
     }
 
@@ -337,11 +486,18 @@ impl Model {
                 + u.write as f64 * write)
                 / 1e6;
         let cache_saved = (u.cached as f64 * (input - cached).max(0.0)) / 1e6;
+        let managed = self.imported && self.daily == 0. && self.token_cap == 0;
         Summary {
+            managed,
+            account: if managed { self.account } else { None },
             spent,
             budget: self.daily * days as f64,
             tokens: u.tokens(),
-            cap: self.token_cap * days as u64,
+            cap: if managed {
+                0
+            } else {
+                self.token_cap * days as u64
+            },
             input: u.input,
             output: u.output,
             cached: u.cached,
@@ -365,7 +521,7 @@ impl Model {
             let v = if self.daily > 0.0 || sum.spent > 0.0 {
                 sum.spent
             } else {
-                sum.tokens as f64
+                sum.headline() as f64
             };
             *slot = v;
             if v > peak {
@@ -388,13 +544,17 @@ impl Model {
         let today_val = if use_spend {
             cur.spent
         } else {
-            cur.tokens as f64
+            cur.headline() as f64
         };
         let mut prev_sum = 0.0;
         let mut active_days = 0;
         for ago in 1..=7 {
             let s = self.summary(today - ago, Period::Today);
-            let v = if use_spend { s.spent } else { s.tokens as f64 };
+            let v = if use_spend {
+                s.spent
+            } else {
+                s.headline() as f64
+            };
             if v > 0.0 {
                 prev_sum += v;
                 active_days += 1;
@@ -412,6 +572,8 @@ impl Model {
 }
 #[derive(Default, Clone, Copy)]
 pub struct Summary {
+    pub managed: bool,
+    pub account: Option<AccountWindow>,
     pub spent: f64,
     pub budget: f64,
     pub tokens: u64,
@@ -427,8 +589,9 @@ pub struct Summary {
     pub cache_saved: f64,
 }
 impl Summary {
-    #[cfg(any(test, target_os = "macos"))]
     pub fn add(&mut self, other: Summary) {
+        self.managed |= other.managed;
+        self.account = None;
         self.spent += other.spent;
         self.budget += other.budget;
         self.tokens += other.tokens;
@@ -444,7 +607,26 @@ impl Summary {
         self.cache_saved += other.cache_saved;
     }
 
+    pub fn headline(self) -> u64 {
+        if self.managed {
+            self.tokens.saturating_sub(self.cached)
+        } else {
+            self.tokens
+        }
+    }
+    pub fn quota_label(self) -> String {
+        if let Some(q) = self.account {
+            format!("{} {}", q.label(), self.percent())
+        } else if self.managed {
+            "No quota data".into()
+        } else {
+            self.percent()
+        }
+    }
     pub fn fraction(self) -> f64 {
+        if self.managed {
+            return self.account.map_or(0., |q| q.used);
+        }
         if self.budget > 0. {
             self.spent / self.budget
         } else if self.cap > 0 {
@@ -455,7 +637,7 @@ impl Summary {
     }
 
     pub fn cache_hit_rate(self) -> Option<f64> {
-        let prompt_total = self.input + self.cached;
+        let prompt_total = self.input + self.write + self.cached;
         if self.cached > 0 && prompt_total > 0 {
             Some(self.cached as f64 / prompt_total as f64)
         } else {
@@ -548,6 +730,11 @@ impl Summary {
         String::new()
     }
     pub fn percent(self) -> String {
+        if self.managed {
+            return self
+                .account
+                .map_or_else(|| "—".into(), |q| quota_percent(q.used));
+        }
         if self.budget == 0. && self.tokens == 0 && self.spent > 0. {
             return "—".into();
         }
@@ -560,6 +747,11 @@ impl Summary {
     }
     #[cfg(any(test, target_os = "macos"))]
     pub fn left(self, s: Settings) -> String {
+        if self.managed {
+            return self
+                .account
+                .map_or_else(|| "—".into(), |q| quota_percent(1. - q.used));
+        }
         if self.budget > 0. {
             s.money((self.budget - self.spent).max(0.))
         } else {
@@ -586,30 +778,39 @@ pub struct Store {
     #[serde(default)]
     pub dismissed: Vec<String>,
 }
+pub fn rail_indices(models: &[Model]) -> impl Iterator<Item = usize> + '_ {
+    models
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| (!m.hidden && !m.joins_visible_model(&models[..i])).then_some(i))
+}
+
 impl Store {
     // Ledgers written before 0.5 had no visibility settings.
     pub fn limit_rail(&mut self) {
         for group in [&mut self.live, &mut self.manual] {
-            for model in group.iter_mut().filter(|m| !m.hidden).skip(MAX_RAIL) {
-                model.hidden = true;
+            let mut count = 0;
+            for i in 0..group.len() {
+                if !group[i].hidden && !group[i].joins_visible_model(&group[..i]) {
+                    group[i].hidden = count >= MAX_RAIL;
+                    count += 1;
+                }
             }
         }
     }
 
     fn add_live(&mut self, name: String) {
         let mut model = Model::new(name);
-        model.hidden = self.live.iter().filter(|m| !m.hidden).count() >= MAX_RAIL;
+        model.hidden = rail_indices(&self.live).count() >= MAX_RAIL;
         self.live.push(model);
     }
 
-    #[cfg(any(test, target_os = "macos"))]
     pub fn models(&self) -> &[Model] {
         match self.settings.source {
             Source::Manual => &self.manual,
             Source::Live => &self.live,
         }
     }
-    #[cfg(any(test, target_os = "macos"))]
     pub fn models_mut(&mut self) -> &mut Vec<Model> {
         match self.settings.source {
             Source::Manual => &mut self.manual,

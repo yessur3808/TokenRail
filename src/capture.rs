@@ -239,9 +239,30 @@ fn resolve_existing_watch_dirs(candidates: &[PathBuf], home: Option<&Path>) -> V
     compact
 }
 
+// Leave only the specific paths claimed by the companion to that importer.
+// Custom roots and additional editors keep their normal native capture.
+fn native_roots(dir: &Path) -> Vec<(AgentKind, PathBuf)> {
+    let mut roots = default_agent_roots();
+    if dir.join("account-usage.json").is_file()
+        && let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+    {
+        let imported = [
+            ".claude/projects",
+            ".codex/sessions",
+            ".codex/archived_sessions",
+            ".gemini/tmp",
+            ".pi/agent/sessions",
+            ".local/share/opencode/opencode.db",
+        ]
+        .map(|p| home.join(p));
+        roots.retain(|(_, p)| !imported.contains(p));
+    }
+    roots
+}
+
 /// Candidate local agent & model directories checked for auto-capture.
 pub fn watched_directories() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = default_agent_roots()
+    let mut dirs: Vec<PathBuf> = native_roots(&storage::directory())
         .into_iter()
         .map(|(kind, path)| match kind {
             AgentKind::OpenCodeDb => path.parent().map(Path::to_path_buf).unwrap_or(path),
@@ -1265,7 +1286,7 @@ pub fn test_resolve_watch_dirs(candidates: &[PathBuf], home: Option<&Path>) -> V
 }
 
 pub fn sync_default(store_dir: &Path) -> Result<SyncReport, String> {
-    let roots = default_agent_roots();
+    let roots = native_roots(store_dir);
     let discovered = default_local_models();
     sync_with_roots(store_dir, &roots, &discovered, today())
 }
@@ -1484,6 +1505,8 @@ pub fn handle_http_connection(stream: &mut TcpStream, store_dir: &Path) -> bool 
                         json!({
                             "model": m.name,
                             "tokens": s.tokens,
+                            "tokens_excluding_cache_reads": s.tokens.saturating_sub(s.cached),
+                            "account_window": s.account.map(|q|q.label()),
                             "input": s.input,
                             "output": s.output,
                             "cached": s.cached,

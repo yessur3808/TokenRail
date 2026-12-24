@@ -9,6 +9,7 @@ pub enum Screen {
     #[default]
     Rail,
     Sidebar,
+    Models,
     Costs,
     Edit(Option<usize>),
 }
@@ -19,7 +20,7 @@ pub struct State {
     pub screen: Screen,
     pub hover: Option<usize>,
     pub pin: Option<usize>,
-    /// Current page for Token costs in Settings (5 models per page, including hidden ones).
+    /// Models and Token costs share a page so the same rows stay in view across tabs.
     pub costs_page: usize,
     #[cfg(target_os = "macos")]
     pub detail: bool,
@@ -49,15 +50,25 @@ impl State {
 
     /// Translate a ring's slot into a ledger index without allocating during animation.
     pub fn rail_visible(&self) -> impl Iterator<Item = usize> + '_ {
-        self.db
-            .models()
-            .iter()
-            .enumerate()
-            .filter_map(|(i, m)| (!m.hidden).then_some(i))
-            .take(MAX_RAIL)
+        rail_indices(self.db.models()).take(MAX_RAIL)
     }
 
-    /// Number of Token costs pages in Settings (shows all models, 5 per page).
+    /// Only the rail combines visible modes. Ledger totals still visit each record once.
+    pub fn rail_summary(&self, index: usize) -> Summary {
+        let models = self.db.models();
+        let m = &models[index];
+        let mut sum = m.summary(self.day, self.db.settings.period);
+        if let Some(base) = m.antigravity_model() {
+            for (i, other) in models.iter().enumerate() {
+                if i != index && !other.hidden && other.antigravity_model() == Some(base) {
+                    sum.add(other.summary(self.day, self.db.settings.period));
+                }
+            }
+        }
+        sum
+    }
+
+    /// Number of model list pages in Settings (shows all models, 5 per page).
     pub fn costs_pages(&self) -> usize {
         self.db.models().len().div_ceil(COSTS_PER_PAGE).max(1)
     }
@@ -67,7 +78,7 @@ impl State {
             (self.costs_page as isize + dir).rem_euclid(self.costs_pages() as isize) as usize;
     }
 
-    /// Index range of models shown on the active Token costs page (includes hidden models).
+    /// Index range of models shown on the active model list page (includes hidden models).
     pub fn visible(&self) -> std::ops::Range<usize> {
         let start = self.costs_page * COSTS_PER_PAGE;
         start..(start + COSTS_PER_PAGE).min(self.db.models().len())
@@ -77,18 +88,18 @@ impl State {
     pub fn toggle_rail_visibility(&mut self, index: usize) -> Result<(), String> {
         let visible_count = self.rail_visible().count();
         let models = self.db.models_mut();
-        let Some(m) = models.get_mut(index) else {
+        let Some(m) = models.get(index) else {
             return Ok(());
         };
         if m.hidden {
-            if visible_count >= MAX_RAIL {
+            if visible_count >= MAX_RAIL && !m.joins_visible_model(models) {
                 return Err(format!(
                     "Rail shows up to {MAX_RAIL} models — hide one first"
                 ));
             }
-            m.hidden = false;
+            models[index].hidden = false;
         } else {
-            m.hidden = true;
+            models[index].hidden = true;
             if self.pin == Some(index) {
                 self.pin = None;
             }
@@ -121,7 +132,14 @@ impl State {
             fields.push(("Model ID", m.name.clone()))
         }
         fields.push(("Daily spend limit", m.daily.to_string()));
-        fields.push(("Daily token limit", m.token_cap.to_string()));
+        fields.push((
+            if m.imported {
+                "Tokens (0 = plan)"
+            } else {
+                "Daily token limit"
+            },
+            m.token_cap.to_string(),
+        ));
         for (label, price) in [
             "Input / 1M",
             "Output / 1M",
@@ -181,7 +199,7 @@ impl State {
         };
         m.daily = number(false)?;
         m.token_cap = number(true)? as u64;
-        if m.daily == 0. && m.token_cap == 0 {
+        if m.daily == 0. && m.token_cap == 0 && !m.imported {
             return Err("Set a spend or token limit".into());
         }
         for rate in &mut m.rates {
@@ -200,7 +218,12 @@ impl State {
             );
         }
         if let Some(i) = index {
-            models[i] = m
+            // A custom budget can split one mode into a separate rail row.
+            let previous = std::mem::replace(&mut models[i], m);
+            if rail_indices(models).count() > MAX_RAIL {
+                models[i] = previous;
+                return Err("Hide a model before setting a separate limit for this mode".into());
+            }
         } else {
             self.removals.retain(|n| n != &m.name);
             let new_idx = models.len();
@@ -222,9 +245,12 @@ impl State {
         }
         target.live.retain(|m| !self.removals.contains(&m.name));
         // Keep the user's choices ahead of new arrivals that filled a free slot while editing.
-        let mut free = MAX_RAIL.saturating_sub(self.db.live.iter().filter(|m| !m.hidden).count());
+        let mut free = MAX_RAIL.saturating_sub(rail_indices(&self.db.live).count());
         for m in &mut target.live {
-            if !m.hidden && !self.db.live.iter().any(|draft| draft.name == m.name) {
+            if !m.hidden
+                && !m.joins_visible_model(&self.db.live)
+                && !self.db.live.iter().any(|draft| draft.name == m.name)
+            {
                 m.hidden = free == 0;
                 free = free.saturating_sub(1);
             }

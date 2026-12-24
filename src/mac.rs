@@ -190,6 +190,11 @@ mod fsevents {
     }
 }
 
+const MODEL_ROW_HEIGHT: f64 = 49.0;
+fn model_row_y(slot: usize) -> f64 {
+    129.0 + slot as f64 * MODEL_ROW_HEIGHT
+}
+
 const COST_ROW_HEIGHT: f64 = 27.0;
 fn cost_row_y(slot: usize) -> f64 {
     100.0 + slot as f64 * COST_ROW_HEIGHT
@@ -206,6 +211,7 @@ enum Action {
     Pin(usize),
     Page(isize),
     Sidebar,
+    Models,
     Costs,
     Edit(Option<usize>),
     Cancel,
@@ -213,6 +219,7 @@ enum Action {
     Currency,
     AutoCapture,
     Verbose,
+    Minimal,
     ToggleModel(usize),
     Update,
     Detail,
@@ -439,33 +446,19 @@ define_class!(
 
 impl Rail {
     fn point_in_rail_ui(&self, s: &State, p: NSPoint, canvas_w: f64, canvas_h: f64) -> bool {
-        let center_y = canvas_h * 0.5;
-        let rh = anim::rail_total_height(s);
-        let rail_top = center_y - rh * 0.5 + 24.0;
-        let rail_bottom = center_y + rh * 0.5 - 80.0;
-        let gear_cx = canvas_w - 34.0;
-        let gear_cy = center_y + rh * 0.5 - 39.0;
-
-        if p.x >= canvas_w - 68.0
-            && p.x <= canvas_w
-            && p.y >= rail_top - 10.0
-            && p.y <= rail_bottom + 10.0
-        {
-            return true;
+        let cy = canvas_h * 0.5;
+        let left = canvas_w - anim::rail_layout(s).width;
+        if p.x >= left && p.x <= canvas_w {
+            return (p.y - cy).abs() <= anim::rail_total_height(s) * 0.5;
         }
-        if (p.x - gear_cx).hypot(p.y - gear_cy) <= 25.0 {
-            return true;
-        }
-        if s.open().is_some() {
-            let a = self.ivars().anim.borrow();
-            let (cw, ch) = anim::card_dimensions(s.db.settings.verbose);
-            let y0 = rail_top + a.card_slot_y.value.min(a.card_slot_y.target) - 6.0;
-            let y1 = rail_top + a.card_slot_y.value.max(a.card_slot_y.target) + ch + 6.0;
-            if p.x >= canvas_w - 68.0 - cw && p.x < canvas_w - 68.0 && p.y >= y0 && p.y <= y1 {
-                return true;
-            }
-        }
-        false
+        // Include the gutter and the path of the gliding card.
+        let a = self.ivars().anim.borrow();
+        let y = a.card_slot_y;
+        s.open().is_some()
+            && p.x >= left - anim::CARD_GAP - anim::CARD_WIDTH
+            && p.x < left
+            && p.y >= cy + y.value.min(y.target) - 6.0
+            && p.y <= cy + (y.value + a.card_h.value).max(y.target + a.card_h.target) + 6.0
     }
 
     fn pointer(&self, event: &NSEvent) {
@@ -498,45 +491,24 @@ impl Rail {
                     }
                 }
                 Screen::Rail => {
-                    let rh = anim::rail_total_height(&s);
-                    let pitch = anim::rail_slot_pitch(&s);
-                    let (cw, ch) = anim::card_dimensions(s.db.settings.verbose);
-                    let rail_top = center_y - rh * 0.5 + 24.0;
-                    let slots_h = anim::rail_slots_height(&s);
-                    let rail_bottom = center_y + rh * 0.5 - 80.0;
-                    let gear_cx = canvas_w - 34.0;
-                    let gear_cy = center_y + rh * 0.5 - 39.0;
-                    let over_gear = (p.x - gear_cx).hypot(p.y - gear_cy) <= 24.0;
-
-                    let (hover, inside) = if p.x >= canvas_w - 68.0
-                        && p.x <= canvas_w
-                        && p.y >= rail_top
-                        && p.y < rail_top + slots_h
-                    {
-                        let slot = ((p.y - rail_top) / pitch) as usize;
-                        (s.rail_visible().nth(slot), true)
-                    } else if s.open().is_some()
-                        && p.x >= canvas_w - 68.0 - cw
-                        && p.x < canvas_w - 68.0
-                        && p.y >= rail_top + a.card_slot_y.value.min(a.card_slot_y.target) - 6.0
-                        && p.y
-                            <= rail_top + a.card_slot_y.value.max(a.card_slot_y.target) + ch + 6.0
-                    {
-                        (s.hover, true)
-                    } else if over_gear
-                        || (p.x >= canvas_w - 68.0
-                            && p.x <= canvas_w
-                            && p.y >= rail_top - 12.0
-                            && p.y <= rail_bottom + 12.0)
-                    {
-                        (None, true)
+                    let inside = self.point_in_rail_ui(&s, p, canvas_w, canvas_h);
+                    let top = center_y - anim::rail_total_height(&s) * 0.5 + anim::LIP;
+                    let layout = anim::rail_layout(&s);
+                    let row_y = p.y - top - layout.header;
+                    let hover = if !inside {
+                        None
+                    } else if p.x < canvas_w - layout.width {
+                        s.hover
+                    } else if (0.0..anim::rail_slots_height(&s)).contains(&row_y) {
+                        s.rail_visible().nth((row_y / layout.row) as usize)
                     } else {
-                        (None, false)
+                        if p.x >= canvas_w - layout.header
+                            && (top..top + layout.header).contains(&p.y)
+                        {
+                            new_hover_target = HoverTarget::Gear;
+                        }
+                        None
                     };
-
-                    if over_gear {
-                        new_hover_target = HoverTarget::Gear;
-                    }
                     if hover != s.hover {
                         s.hover = hover;
                         state_changed = true;
@@ -547,41 +519,50 @@ impl Rail {
                         should_delay_hide = true;
                     }
                 }
-                Screen::Sidebar | Screen::Costs | Screen::Edit(_) => {
+                Screen::Sidebar | Screen::Models | Screen::Costs | Screen::Edit(_) => {
                     let ox = canvas_w - 360.0;
-                    let oy = center_y - 272.0;
+                    let oy = center_y - anim::SETTINGS_ORIGIN;
                     let lx = p.x - ox;
                     let ly = p.y - oy;
-                    if (lx - 326.0).hypot(ly - 511.0) <= 24.0 {
-                        new_hover_target = HoverTarget::Gear;
-                    } else if (lx - 326.0).hypot(ly - 51.0) <= 18.0 {
+                    if (lx - 326.0).hypot(ly - 51.0) <= 18.0 {
                         new_hover_target = HoverTarget::Close;
                     } else if (16.0..=344.0).contains(&lx) && (421.0..=466.0).contains(&ly) {
                         new_hover_target = HoverTarget::Save;
                     } else if s.screen == Screen::Sidebar
                         && (14.0..=346.0).contains(&lx)
-                        && (270.0..=298.0).contains(&ly)
+                        && (257.0..=285.0).contains(&ly)
                     {
                         new_hover_target = HoverTarget::AutoCapture;
                     } else if s.screen == Screen::Sidebar
                         && (14.0..=346.0).contains(&lx)
-                        && (300.0..=328.0).contains(&ly)
+                        && (287.0..=315.0).contains(&ly)
+                    {
+                        new_hover_target = HoverTarget::Minimal;
+                    } else if s.screen == Screen::Sidebar
+                        && (14.0..=346.0).contains(&lx)
+                        && (317.0..=345.0).contains(&ly)
                     {
                         new_hover_target = HoverTarget::Verbose;
                     } else if s.screen == Screen::Sidebar
                         && (14.0..=214.0).contains(&lx)
-                        && (341.0..=374.0).contains(&ly)
+                        && (348.0..=381.0).contains(&ly)
                     {
                         new_hover_target = HoverTarget::Currency;
                     } else if s.screen == Screen::Sidebar
                         && (14.0..=346.0).contains(&lx)
-                        && (378.0..=410.0).contains(&ly)
+                        && (382.0..=412.0).contains(&ly)
                     {
                         new_hover_target = HoverTarget::Update;
-                    } else if s.screen == Screen::Costs && (12.0..=348.0).contains(&lx) {
+                    } else if matches!(s.screen, Screen::Models | Screen::Costs)
+                        && (12.0..=348.0).contains(&lx)
+                    {
                         for slot in 0..s.visible().len() {
-                            let ry = cost_row_y(slot);
-                            if (ly - ry).abs() <= COST_ROW_HEIGHT / 2.0 {
+                            let (ry, height) = if s.screen == Screen::Models {
+                                (model_row_y(slot), MODEL_ROW_HEIGHT)
+                            } else {
+                                (cost_row_y(slot), COST_ROW_HEIGHT)
+                            };
+                            if (ly - ry).abs() <= height / 2.0 {
                                 new_hover_target = HoverTarget::CostRow(slot);
                                 break;
                             }
@@ -715,7 +696,7 @@ impl Rail {
         }
         let bounds = self.bounds();
         let ox = bounds.size.width - 360.0;
-        let oy = bounds.size.height * 0.5 - 272.0;
+        let oy = bounds.size.height * 0.5 - anim::SETTINGS_ORIGIN;
         let a = self.ivars().anim.borrow();
         let swap = a.settings_swap.value.clamp(0.0, 1.0);
         let edit_in = if a.settings_prev.is_some() {
@@ -766,10 +747,10 @@ impl Rail {
         }
         let bounds = self.bounds();
         let ox = bounds.size.width - 360.0;
-        let oy = bounds.size.height * 0.5 - 272.0;
+        let oy = bounds.size.height * 0.5 - anim::SETTINGS_ORIGIN;
         menu.popUpMenuPositioningItem_atLocation_inView(
             selected.as_deref(),
-            NSPoint::new(ox + 18.0, oy + 358.0),
+            NSPoint::new(ox + 18.0, oy + 365.0),
             Some(self),
         );
     }
@@ -941,7 +922,7 @@ impl Rail {
         };
         let bounds = self.bounds();
         let ox = bounds.size.width - 360.0;
-        let oy = bounds.size.height * 0.5 - 272.0;
+        let oy = bounds.size.height * 0.5 - anim::SETTINGS_ORIGIN;
         for (i, (_, value)) in values.iter().enumerate() {
             let f = NSTextField::initWithFrame(
                 NSTextField::alloc(self.mtm()),
@@ -991,6 +972,7 @@ impl Rail {
             Action::Pin(i) => s.pin = if s.pin == Some(i) { None } else { Some(i) },
             Action::Page(dir) => s.change_page(dir),
             Action::Sidebar => s.screen = Screen::Sidebar,
+            Action::Models => s.screen = Screen::Models,
             Action::Costs => s.screen = Screen::Costs,
             Action::Detail => s.detail = !s.detail,
             Action::Edit(i) => s.screen = Screen::Edit(i),
@@ -1007,6 +989,7 @@ impl Rail {
                     s.costs_page = 0;
                 }
             }
+            Action::Minimal => s.db.settings.minimal = !s.db.settings.minimal,
             Action::Verbose => {
                 s.db.settings.verbose = !s.db.settings.verbose;
             }
@@ -1146,7 +1129,7 @@ pub fn launch() {
         edit_menu(&app, mtm);
         let window: Retained<Panel> = unsafe {
             msg_send![Panel::alloc(mtm),
-            initWithContentRect:rect(0.,0.,68.,374.),
+            initWithContentRect:rect(0.,0.,19.,104.),
             styleMask:NSWindowStyleMask::NonactivatingPanel,
             backing:NSBackingStoreType::Buffered,
             defer:false]
@@ -1167,7 +1150,7 @@ pub fn launch() {
         window.setAcceptsMouseMovedEvents(true);
         let rail = Rail::alloc(mtm).set_ivars(Data::default());
         let rail: Retained<Rail> =
-            unsafe { msg_send![super(rail), initWithFrame:rect(0.,0.,68.,374.)] };
+            unsafe { msg_send![super(rail), initWithFrame:rect(0.,0.,19.,104.)] };
         window.setContentView(Some(&rail));
         let opts = NSTrackingAreaOptions::ActiveAlways
             | NSTrackingAreaOptions::InVisibleRect

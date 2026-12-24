@@ -1,21 +1,21 @@
 //! Fluid AppKit vector rendering driven by the on-demand spring engine.
 use super::*;
 use crate::{
-    anim::{Anim, rail_total_height, smoothstep},
+    anim::{Anim, CARD_GAP, CARD_WIDTH, rail_layout, rail_total_height, smoothstep},
     update::{UpdateState, Version},
 };
 use objc2::runtime::AnyObject;
 use std::{collections::HashMap, f64::consts::FRAC_PI_2};
 
-const INK: u32 = 0x060708;
+const INK: u32 = 0x141519;
 const WHITE: u32 = 0xf8f8fa;
-const DIM: u32 = 0xa4a5ab;
-const MUTE: u32 = 0x77797f;
-const LINE: u32 = 0x222326;
-const MINT: u32 = 0x5af7cc;
+const DIM: u32 = 0xb1b5bf;
+const MUTE: u32 = 0x989da9;
+const LINE: u32 = 0x303237;
+const MINT: u32 = 0x69e1c1;
 const AMBER: u32 = 0xffc456;
 const RED: u32 = 0xff6477;
-const PURPLE: u32 = 0xb48aff;
+const PURPLE: u32 = 0xb9a0ff;
 
 pub fn color_a(c: u32, alpha: f64) -> Retained<NSColor> {
     let channel = |n: u32| ((c >> n) & 255) as f64 / 255.0;
@@ -58,20 +58,44 @@ fn line_a(x: f64, y: f64, width: f64, alpha: f64) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn text_a(s: &str, x: f64, y: f64, size: f64, c: u32, alpha: f64, align: f64, width: f64) {
-    if alpha <= 0.004 {
+fn text_a(
+    s: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    c: u32,
+    alpha: f64,
+    align: f64,
+    width: f64,
+    numeric: bool,
+) {
+    if alpha <= 0.004 || width <= 0.0 {
         return;
     }
-    let font = NSFont::systemFontOfSize_weight(size, if size >= 14.0 { 0.12 } else { 0.0 });
     let fg = color_a(c, alpha);
     // Both values are immutable objects of the types required by these AppKit keys.
     unsafe {
-        let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
-            &[NSFontAttributeName, NSForegroundColorAttributeName],
-            &[&font, &fg],
-        );
+        let attributes = |pt: f64| {
+            let font = if numeric {
+                NSFont::monospacedDigitSystemFontOfSize_weight(pt, 0.12)
+            } else {
+                NSFont::systemFontOfSize_weight(pt, if pt >= 14.0 { 0.12 } else { 0.0 })
+            };
+            NSDictionary::<NSString, AnyObject>::from_slices(
+                &[NSFontAttributeName, NSForegroundColorAttributeName],
+                &[&font, &fg],
+            )
+        };
+        let mut attrs = attributes(size);
         let mut label = NSString::from_str(s);
         let mut measured = label.sizeWithAttributes(Some(&attrs));
+        // Keep complete numbers and units even with a wide currency symbol.
+        let mut pt = size;
+        while numeric && measured.width > width && pt > 8.0 {
+            pt = (pt * width / measured.width).min(pt - 0.5).max(8.0);
+            attrs = attributes(pt);
+            measured = label.sizeWithAttributes(Some(&attrs));
+        }
         if measured.width > width {
             let mut end = s.len();
             while measured.width > width && end > 0 {
@@ -88,13 +112,13 @@ fn text_a(s: &str, x: f64, y: f64, size: f64, c: u32, alpha: f64, align: f64, wi
 }
 
 fn left_a(s: &str, x: f64, y: f64, size: f64, c: u32, alpha: f64, w: f64) {
-    text_a(s, x, y, size, c, alpha, 0.0, w)
+    text_a(s, x, y, size, c, alpha, 0.0, w, false);
 }
 fn mid_a(s: &str, x: f64, y: f64, size: f64, c: u32, alpha: f64, w: f64) {
-    text_a(s, x, y, size, c, alpha, 0.5, w)
+    text_a(s, x, y, size, c, alpha, 0.5, w, false);
 }
 fn right_a(s: &str, x: f64, y: f64, size: f64, c: u32, alpha: f64, w: f64) {
-    text_a(s, x, y, size, c, alpha, 1.0, w)
+    text_a(s, x, y, size, c, alpha, 1.0, w, false);
 }
 
 /// Smooth rounded left corners + C1-continuous concave shoulders joining the right edge.
@@ -150,70 +174,15 @@ fn shell_tab_path(x: f64, y: f64, w: f64, h: f64, r: f64, lip: f64) -> Retained<
     p
 }
 
-/// Asymmetric gliding card tab extending left from `rail_left` with smooth concave shoulders
-/// that seamlessly blend into the rail's rounded top/bottom corners at any vertical position.
-#[allow(clippy::too_many_arguments)]
-fn card_tab_path(
-    rail_left: f64,
-    y: f64,
-    card_w: f64,
-    h: f64,
-    r: f64,
-    top_lip: f64,
-    bot_lip: f64,
-    top_join: f64,
-    bot_join: f64,
-) -> Retained<NSBezierPath> {
-    let x = rail_left - card_w;
-    let b = y + h;
-    let r = r.min(card_w * 0.5).min(h * 0.5).max(0.0);
-    let top_right = rail_left + top_join;
-    let bot_right = rail_left + bot_join;
-    let top_lip_y = top_lip.max(0.0);
-    let top_lip_x = top_lip_y.min((top_right - (x + r)).max(0.0));
-    let bot_lip_y = bot_lip.max(0.0);
-    let bot_lip_x = bot_lip_y.min((bot_right - (x + r)).max(0.0));
-    let p = NSBezierPath::bezierPath();
-    let pt = NSPoint::new;
-    let k = 0.55228475;
-
-    if top_lip_y > 0.05 && top_lip_x > 0.05 {
-        p.moveToPoint(pt(top_right, y - top_lip_y));
-        p.curveToPoint_controlPoint1_controlPoint2(
-            pt(top_right - top_lip_x, y),
-            pt(top_right, y - top_lip_y + k * top_lip_y),
-            pt(top_right - top_lip_x + k * top_lip_x, y),
-        );
-    } else {
-        p.moveToPoint(pt(top_right, y));
-    }
-
-    p.lineToPoint(pt(x + r, y));
-    p.curveToPoint_controlPoint1_controlPoint2(
-        pt(x, y + r),
-        pt(x + r - k * r, y),
-        pt(x, y + r - k * r),
-    );
-    p.lineToPoint(pt(x, b - r));
-    p.curveToPoint_controlPoint1_controlPoint2(
-        pt(x + r, b),
-        pt(x, b - r + k * r),
-        pt(x + r - k * r, b),
-    );
-
-    if bot_lip_y > 0.05 && bot_lip_x > 0.05 {
-        p.lineToPoint(pt(bot_right - bot_lip_x, b));
-        p.curveToPoint_controlPoint1_controlPoint2(
-            pt(bot_right, b + bot_lip_y),
-            pt(bot_right - bot_lip_x + k * bot_lip_x, b),
-            pt(bot_right, b + bot_lip_y - k * bot_lip_y),
-        );
-    } else {
-        p.lineToPoint(pt(bot_right, b));
-    }
-
-    p.closePath();
-    p
+fn panel(path: &NSBezierPath, color: u32, alpha: f64) {
+    color_a(color, alpha).setFill();
+    path.fill();
+    NSGraphicsContext::saveGraphicsState_class();
+    path.addClip();
+    color_a(WHITE, alpha * 0.13).setStroke();
+    path.setLineWidth(1.5);
+    path.stroke();
+    NSGraphicsContext::restoreGraphicsState_class();
 }
 
 fn provider(name: &str) -> (&'static str, u32) {
@@ -224,8 +193,8 @@ fn provider(name: &str) -> (&'static str, u32) {
             "openai",
             PURPLE,
         ),
-        (&["claude", "anthropic"], "claude", RED),
-        (&["gemini", "gemma", "antigravity"], "gemini", 0x6ba6ff),
+        (&["claude", "anthropic"], "claude", 0xff9d7a),
+        (&["gemini", "gemma"], "gemini", 0x81b3ff),
         (&["devin"], "devin", 0x72dcff),
         (&["deepseek"], "deepseek", 0x598cff),
         (&["kimi", "moonshot"], "kimi", 0xffae54),
@@ -235,16 +204,28 @@ fn provider(name: &str) -> (&'static str, u32) {
             "ollama",
             0xb8ed76,
         ),
-        (&["grok", "xai"], "", 0xe6e8ee),
+        (&["grok", "xai"], "grok", 0xe6e8ee),
         (&["qwen"], "", 0x7c6cff),
         (&["mistral", "codestral"], "", 0xff8a3d),
-        (&["cursor", "windsurf"], "", 0x6ee7ff),
+        (&["antigravity"], "antigravity", 0x81b3ff),
+        (&["cursor"], "cursor", 0x6ee7ff),
+        (&["windsurf"], "", 0x6ee7ff),
     ] {
         if terms.iter().any(|t| n.contains(t)) {
             return (id, c);
         }
     }
     ("", MINT)
+}
+
+/// An agent can host models from multiple providers. Keep the provider
+/// centered and use the agent mark only when it adds information.
+fn source_badge(name: &str, provider_id: &str) -> Option<&'static str> {
+    match name.split_once(" · ")?.0 {
+        "Cursor" if provider_id != "cursor" => Some("Cursor"),
+        "Antigravity" if provider_id != "antigravity" => Some("Antigravity"),
+        _ => None,
+    }
 }
 
 macro_rules! asset {
@@ -264,6 +245,9 @@ impl Icons {
         let (id, c) = provider(name);
         let bytes = match id {
             "openai" => asset!("openai"),
+            "cursor" => asset!("cursor"),
+            "antigravity" => asset!("antigravity-color"),
+            "grok" => asset!("grok"),
             "claude" => asset!("claude"),
             "devin" => asset!("devin"),
             "gemini" => asset!("gemini"),
@@ -304,15 +288,19 @@ impl Icons {
     }
 }
 
-fn ring(x: f64, y: f64, f: f64, c: u32, alpha: f64, hover: f64) {
+fn ring(x: f64, y: f64, f: f64, c: u32, alpha: f64, hover: f64, minimal: bool) {
     if alpha <= 0.004 {
         return;
     }
-    let rad = 18.0 + hover * 0.7;
+    let rad = if minimal { 18.5 } else { 15.0 + hover * 0.5 };
     let track =
         NSBezierPath::bezierPathWithOvalInRect(rect(x - rad, y - rad, rad * 2.0, rad * 2.0));
-    track.setLineWidth(4.0);
-    let track_col = lerp_color(0x292a2c, 0x3a3c42, hover);
+    track.setLineWidth(if minimal { 2.5 } else { 2.0 });
+    if minimal {
+        color_a(c, alpha * (0.055 + 0.035 * hover)).setFill();
+        track.fill();
+    }
+    let track_col = lerp_color(0x35373e, 0x474951, hover);
     color_a(track_col, alpha).setStroke();
     track.stroke();
     let frac = f.clamp(0.0, 1.0);
@@ -326,7 +314,7 @@ fn ring(x: f64, y: f64, f: f64, c: u32, alpha: f64, hover: f64) {
             false,
         );
         arc.setLineCapStyle(NSLineCapStyle::Round);
-        arc.setLineWidth(3.5 + hover * 0.5);
+        arc.setLineWidth(if minimal { 2.75 } else { 2.25 + hover * 0.25 });
         color_a(c, alpha).setStroke();
         arc.stroke();
     }
@@ -364,16 +352,14 @@ fn pin(x: f64, y: f64, active_t: f64, c: u32, alpha: f64) {
     p.stroke();
 }
 
-fn gear(x: f64, y: f64, vis: f64, rot: f64, hover: f64) {
+fn gear(x: f64, y: f64, vis: f64, hover: f64) {
     let alpha = vis.clamp(0.0, 1.0);
     if alpha <= 0.004 {
         return;
     }
-    let scale = 0.58 + 0.42 * alpha;
-    let bg = lerp_color(INK, 0x181a1e, hover);
-    circle_a(x, y, 22.0 * scale, bg, alpha);
-
-    let angle_offset = rot * (std::f64::consts::FRAC_PI_3) + hover * 0.22;
+    let scale = 0.83;
+    circle_a(x, y, 15.0, WHITE, alpha * (0.055 + 0.065 * hover));
+    let angle_offset = hover * 0.22;
     let p = NSBezierPath::bezierPath();
     for i in 0..32 {
         let a = std::f64::consts::TAU * i as f64 / 32.0 + angle_offset;
@@ -388,7 +374,7 @@ fn gear(x: f64, y: f64, vis: f64, rot: f64, hover: f64) {
     p.closePath();
     let hole = 3.0 * scale;
     p.appendBezierPathWithOvalInRect(rect(x - hole, y - hole, hole * 2.0, hole * 2.0));
-    let fg = lerp_color(0xdcdde2, WHITE, hover.max(rot));
+    let fg = lerp_color(0xdcdde2, WHITE, hover);
     color_a(fg, alpha).setStroke();
     p.setLineJoinStyle(NSLineJoinStyle::Round);
     p.setLineWidth(1.7 * scale);
@@ -432,7 +418,7 @@ fn toggle_switch(x: f64, y: f64, t: f64, alpha: f64) {
         return;
     }
     let t = t.clamp(0.0, 1.0);
-    let track_col = lerp_color(0x25272b, MINT, t);
+    let track_col = lerp_color(0x393b44, MINT, t);
     rounded_a(rect(x, y, 34.0, 18.0), 9.0, track_col, alpha);
     let knob_x = x + 9.0 + t * 16.0;
     let knob_col = lerp_color(0xd8dae0, INK, t * 0.75);
@@ -464,27 +450,29 @@ impl Canvas<'_> {
         let shell_lip = a.shell_lip.value.max(0.0);
 
         // 1. Hover / pin detail card anchored to the rail left edge (never kicks outward when Settings expands)
-        let rail_alpha = a.effective_rail_alpha();
+        let rail_alpha = a.effective_rail_alpha(s);
         let card_open = a.card_open.value.clamp(0.0, 1.0);
-        let card_vis = card_open * smoothstep(220.0, 96.0, shell_w);
+        let card_vis = card_open * smoothstep(320.0, rail_layout(s).width + 4.0, shell_w);
         if card_vis > 0.005 {
-            let card_rail_left = (right - 68.0).max(shell_x);
-            self.paint_hover_card(s, a, right, center_y, card_rail_left, card_vis, rail_alpha);
+            let card_rail_left = (right - rail_layout(s).width).max(shell_x);
+            self.paint_hover_card(s, a, center_y, card_rail_left, card_vis, rail_alpha);
         }
 
-        // 2. Continuous morphing main black shell (Dot <-> Rail <-> Settings)
+        // 2. Continuous morphing main shell (Dot <-> Rail <-> Settings)
         let shell = shell_tab_path(shell_x, shell_y, shell_w, shell_h, shell_r, shell_lip);
-        color_a(INK, 1.0).setFill();
-        shell.fill();
+        panel(&shell, INK, 1.0);
 
         // 3. Collapsed edge dot indicator (subtly tinted amber >=80%, red >=100%)
         let dot_a = a.effective_dot_alpha();
         if dot_a > 0.004 {
-            let max_frac =
-                s.db.models()
-                    .iter()
-                    .map(|m| m.summary(s.day, s.db.settings.period).fraction())
-                    .fold(0.0_f64, f64::max);
+            let max_frac = s
+                .rail_visible()
+                .map(|i| {
+                    s.db.models()[i]
+                        .summary(s.day, s.db.settings.period)
+                        .fraction()
+                })
+                .fold(0.0_f64, f64::max);
             let dot_col = if max_frac >= 1.0 {
                 RED
             } else if max_frac >= 0.8 {
@@ -500,7 +488,7 @@ impl Canvas<'_> {
         if rail_alpha > 0.004 {
             NSGraphicsContext::saveGraphicsState_class();
             shell.addClip();
-            self.paint_rail_contents(s, a, right, center_y, rail_alpha);
+            self.paint_rail_contents(s, a, update, right, center_y, rail_alpha);
             NSGraphicsContext::restoreGraphicsState_class();
         }
 
@@ -512,66 +500,29 @@ impl Canvas<'_> {
             self.paint_settings_contents(s, a, update, right, center_y, settings_alpha);
             NSGraphicsContext::restoreGraphicsState_class();
         }
-
-        // 6. Floating gear button (glides smoothly beneath Rail & Settings, tucks away in Dot)
-        let gear_x = right - 34.0;
-        let gear_y = center_y + a.gear_y.value;
-        gear(
-            gear_x,
-            gear_y,
-            a.gear_vis.value,
-            a.gear_rot.value,
-            a.gear_hover.value,
-        );
-        if a.gear_vis.value > 0.35 && matches!(update, UpdateState::Available(_)) {
-            let dot_a = a.gear_vis.value.clamp(0.0, 1.0);
-            circle_a(gear_x + 12.0, gear_y - 12.0, 3.3, MINT, dot_a);
-        }
-        if a.gear_vis.value > 0.35 {
-            let gear_action = match s.screen {
-                Screen::Rail => Some(Action::Sidebar),
-                Screen::Sidebar | Screen::Costs | Screen::Edit(_) => Some(Action::Cancel),
-                Screen::Dot => None,
-            };
-            if let Some(act) = gear_action {
-                self.hit(rect(gear_x - 24.0, gear_y - 24.0, 48.0, 48.0), act);
-            }
-        }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn paint_hover_card(
         &mut self,
         s: &State,
         a: &Anim,
-        right: f64,
         center_y: f64,
         rail_left: f64,
         card_open: f64,
         rail_alpha: f64,
     ) {
         let models = s.db.models();
-        let rh = rail_total_height(s);
-        let rail_top = center_y - rh * 0.5 + 24.0;
-        let rail_bottom = rail_top + (rh - 104.0);
-
-        let (width, card_h) = anim::card_dimensions(s.db.settings.verbose);
-        let card_w = (width * card_open).max(1.0);
-        let card_y = rail_top + a.card_slot_y.value;
-
-        let space_above = (card_y - rail_top).max(0.0);
-        let space_below = (rail_bottom - (card_y + card_h)).max(0.0);
-        let open_curve = smoothstep(0.0, 0.25, card_open);
-        let top_join = 24.0 * smoothstep(24.0, 0.0, space_above) * open_curve;
-        let bot_join = 24.0 * smoothstep(24.0, 0.0, space_below) * open_curve;
-        let top_lip = space_above.min(21.0) * open_curve;
-        let bot_lip = space_below.min(21.0) * open_curve;
-
-        let path = card_tab_path(
-            rail_left, card_y, card_w, card_h, 22.0, top_lip, bot_lip, top_join, bot_join,
+        let card_w = CARD_WIDTH * card_open;
+        let card_h = a.card_h.value;
+        let card_y = center_y + a.card_slot_y.value;
+        let card_x = rail_left - card_w - CARD_GAP * card_open;
+        let radius = 16.0_f64.min(card_w * 0.5);
+        let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+            rect(card_x, card_y, card_w, card_h),
+            radius,
+            radius,
         );
-        color_a(INK, 1.0).setFill();
-        path.fill();
+        panel(&path, 0x1a1b20, smoothstep(0.0, 0.45, card_open));
 
         // Fade card content in smoothly across the expansion tail.
         let card_content_gate = smoothstep(0.32, 0.94, card_open) * rail_alpha;
@@ -579,7 +530,6 @@ impl Canvas<'_> {
             return;
         }
 
-        let card_x = rail_left - card_w;
         // Subtle horizontal settle as card slides out
         let slide_x = (1.0 - card_open.min(1.0)) * 12.0;
 
@@ -635,9 +585,6 @@ impl Canvas<'_> {
         }
 
         NSGraphicsContext::restoreGraphicsState_class();
-
-        // Keep pin button hit area steady at resting card X when active
-        let _ = right;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -656,27 +603,160 @@ impl Canvas<'_> {
             return;
         }
         let prefs = s.db.settings;
-        let summary = m.summary(s.day, prefs.period);
+        let summary = s.rail_summary(idx);
         let c = provider(&m.name).1;
-        let (width, _) = anim::card_dimensions(prefs.verbose);
+        let width = CARD_WIDTH;
         let pin_t = s
             .rail_visible()
             .position(|i| i == idx)
             .map_or(0.0, |slot| a.pin_active[slot].value.clamp(0.0, 1.0));
-        left_a(
-            &m.name,
-            ox + 18.0,
-            y + 17.0,
-            12.0,
-            WHITE,
-            alpha,
-            width - 52.0,
-        );
-        pin(ox + width - 18.0, y + 17.0, pin_t, c, alpha);
+        let (mut name, source) = m.display_labels();
+        if prefs.minimal && summary.managed && !source.is_empty() {
+            let agent = if m.antigravity_model().is_some() {
+                "Antigravity"
+            } else {
+                &source
+            };
+            name.push_str(&format!(" · {agent}"));
+        } else if m.antigravity_model().is_none()
+            && let Some((_, mode)) = source.split_once(" · ")
+        {
+            name.push_str(&format!(" · {mode}"));
+        }
+        let col = ox + 18.0;
+        left_a(&name, col, y + 22.0, 15.0, WHITE, alpha, width - 64.0);
+        pin(ox + width - 23.0, y + 22.0, pin_t, c, alpha);
         if interactive {
-            self.hit(rect(ox + width - 39.0, y, 39.0, 38.0), Action::Pin(idx));
+            self.hit(rect(ox + width - 46.0, y, 46.0, 44.0), Action::Pin(idx));
         }
 
+        let period = match prefs.period {
+            Period::Today => "today",
+            Period::Week => "in 7 days",
+            Period::Month => "in 30 days",
+        };
+        if summary.managed {
+            let split = col + 146.0;
+            let base = m.antigravity_model();
+            let quota = if base.is_some() {
+                "Including cache reads"
+            } else if summary.account.is_some() {
+                "Shared quota used"
+            } else {
+                "Account quota"
+            };
+            left_a(
+                &format!("New tokens {period}"),
+                col,
+                y + 48.0,
+                11.5,
+                DIM,
+                alpha,
+                120.0,
+            );
+            left_a(quota, split, y + 48.0, 11.5, DIM, alpha, 130.0);
+            left_a(
+                &compact(summary.headline()),
+                col,
+                y + 70.0,
+                21.0,
+                WHITE,
+                alpha,
+                122.0,
+            );
+            let secondary = if base.is_some() {
+                compact(summary.tokens)
+            } else {
+                summary.percent()
+            };
+            left_a(
+                &secondary,
+                split,
+                y + 70.0,
+                21.0,
+                if secondary == "—" { DIM } else { c },
+                alpha,
+                108.0,
+            );
+            line_a(col, y + 90.0, width - 36.0, alpha);
+            if let Some(base) = base {
+                let text = if summary.tokens == 0 {
+                    format!("No activity {period}")
+                } else {
+                    s.db.models()
+                        .iter()
+                        .filter(|other| !other.hidden && other.antigravity_model() == Some(base))
+                        .map(|other| {
+                            let (_, source) = other.display_labels();
+                            let label = source
+                                .split_once(" · ")
+                                .map_or("Standard", |(_, mode)| mode);
+                            format!(
+                                "{label} {}",
+                                compact(other.summary(s.day, prefs.period).headline())
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("   ·   ")
+                };
+                left_a(&text, col, y + 108.0, 11.5, DIM, alpha, width - 36.0);
+            } else if let Some(q) = summary.account {
+                let window = match q.window {
+                    WindowKind::Week => "Week resets",
+                    WindowKind::Session => "Session resets",
+                    _ => "Resets",
+                };
+                let mut reset = format!("{window} {}", q.reset_label());
+                if prefs.verbose
+                    && let Some(week) = q.weekly
+                {
+                    reset.push_str(&format!("  ·  Week {:.0}%", week * 100.0));
+                }
+                left_a(&reset, col, y + 108.0, 11.5, DIM, alpha, width - 36.0);
+            } else {
+                left_a(
+                    "Account quota unavailable",
+                    col,
+                    y + 108.0,
+                    11.5,
+                    DIM,
+                    alpha,
+                    width - 36.0,
+                );
+            }
+            if prefs.verbose && summary.tokens > 0 {
+                for (offset, label, value) in [
+                    (0.0, "Input", summary.input),
+                    (47.0, "Output", summary.output),
+                    (94.0, "Cache write", summary.write),
+                    (165.0, "Cache read", summary.cached),
+                    (233.0, "Total", summary.tokens),
+                ] {
+                    let x = col + offset;
+                    left_a(label, x, y + 137.0, 10.5, DIM, alpha, 61.0);
+                    left_a(&compact(value), x, y + 156.0, 12.0, WHITE, alpha, 46.0);
+                }
+            }
+            return;
+        }
+
+        left_a(
+            if source.is_empty() {
+                match prefs.period {
+                    Period::Today => "Today",
+                    Period::Week => "Last 7 days",
+                    Period::Month => "Last 30 days",
+                }
+            } else {
+                &source
+            },
+            col,
+            y + 41.0,
+            11.5,
+            DIM,
+            alpha,
+            width - 36.0,
+        );
         let token = (prefs.display == Display::Tokens || summary.budget == 0.0)
             && !(summary.tokens == 0 && summary.spent > 0.0);
         let spent = if token {
@@ -705,8 +785,8 @@ impl Canvas<'_> {
         {
             let step = (width - 16.0) * 0.5;
             let col = ox + 18.0 + j as f64 * step;
-            left_a(value, col, y + 41.0, 17.0, WHITE, alpha, step - 2.0);
-            left_a(desc, col, y + 59.0, 10.5, DIM, alpha, 80.0);
+            left_a(value, col, y + 66.0, 18.0, WHITE, alpha, step - 2.0);
+            left_a(desc, col, y + 85.0, 11.5, DIM, alpha, 80.0);
         }
 
         // High-signal single-line telemetry caption (tok/s, cache savings, burn pace, reasoning, calls)
@@ -722,8 +802,8 @@ impl Canvas<'_> {
             left_a(
                 &caption,
                 ox + 18.0,
-                y + 76.0,
-                9.5,
+                y + 109.0,
+                11.5,
                 cap_col,
                 alpha,
                 width - 28.0,
@@ -739,13 +819,13 @@ impl Canvas<'_> {
             left_a(
                 &split,
                 ox + 18.0,
-                y + 96.0,
-                10.5,
+                y + 136.0,
+                11.5,
                 WHITE,
                 alpha,
                 width - 28.0,
             );
-            sparkline_bars(ox + 18.0, y + 121.0, m.sparkline(s.day), c, alpha);
+            sparkline_bars(ox + 18.0, y + 163.0, m.sparkline(s.day), c, alpha);
             let mut trend = String::from("7 days");
             if summary.calls > 0 {
                 trend.push_str(&format!("  ·  {} calls", compact(summary.calls)));
@@ -753,58 +833,222 @@ impl Canvas<'_> {
             if summary.reasoning > 0 {
                 trend.push_str(&format!("  ·  {} think", compact(summary.reasoning)));
             }
-            left_a(&trend, ox + 46.0, y + 115.0, 10.0, DIM, alpha, width - 54.0);
+            left_a(&trend, ox + 46.0, y + 157.0, 11.0, DIM, alpha, width - 54.0);
         }
     }
 
-    fn paint_rail_contents(&mut self, s: &State, a: &Anim, right: f64, center_y: f64, alpha: f64) {
+    fn paint_rail_contents(
+        &mut self,
+        s: &State,
+        a: &Anim,
+        update: &UpdateState,
+        right: f64,
+        center_y: f64,
+        alpha: f64,
+    ) {
         let prefs = s.db.settings;
-        let rh = rail_total_height(s);
-        let rail_top = center_y - rh * 0.5 + 24.0;
-        let x = right - 34.0 + (1.0 - alpha) * 8.0;
+        let layout = rail_layout(s);
+        let top = center_y - rail_total_height(s) * 0.5 + anim::LIP;
+        let rows = top + layout.header;
+        let x = right - layout.width + (1.0 - alpha) * 10.0;
         let interactive = s.screen == Screen::Rail;
-
-        let pitch = anim::rail_slot_pitch(s);
+        let gx = right - layout.header * 0.5;
+        let gy = top + layout.header * 0.5;
+        if prefs.minimal {
+            let metric = match prefs.display {
+                Display::Percent => "Usage",
+                Display::Tokens => "Tokens",
+                Display::Money => "Cost",
+            };
+            left_a(
+                metric,
+                x + 14.0,
+                gy,
+                12.5,
+                WHITE,
+                alpha,
+                layout.width - layout.header - 14.0,
+            );
+        } else {
+            left_a("TokenRail", x + 16.0, gy, 15.0, WHITE, alpha, 130.0);
+        }
+        gear(gx, gy, alpha, a.gear_hover.value);
+        if matches!(update, UpdateState::Available(_)) {
+            circle_a(gx + 10.0, gy - 10.0, 3.0, MINT, alpha);
+        }
+        if interactive {
+            self.hit(
+                rect(right - layout.header, top, layout.header, layout.header),
+                Action::Sidebar,
+            );
+        }
+        line_a(x + 16.0, rows - 2.0, layout.width - 32.0, alpha);
         if s.rail_visible().next().is_none() {
-            mid_a("+", x, rail_top + 35.0, 24.0, WHITE, alpha, 42.0);
-            mid_a("Model", x, rail_top + 63.0, 11.0, DIM, alpha, 58.0);
+            let empty = s.db.models().is_empty();
+            mid_a(
+                match (prefs.minimal, empty) {
+                    (true, true) => "+ Add",
+                    (true, false) => "+ Show",
+                    (false, true) => "+ Add model",
+                    (false, false) => "+ Show models",
+                },
+                x + layout.width * 0.5,
+                rows + layout.row * 0.5,
+                14.0,
+                MINT,
+                alpha,
+                layout.width - 24.0,
+            );
             if interactive {
-                self.hit(rect(right - 68.0, rail_top, 68.0, 88.0), Action::Costs);
+                self.hit(
+                    rect(x, rows, layout.width, layout.row),
+                    if empty { Action::Costs } else { Action::Models },
+                );
             }
         }
 
         for (slot, i) in s.rail_visible().enumerate() {
             let m = &s.db.models()[i];
-            let summary = m.summary(s.day, prefs.period);
-            let y = rail_top + slot as f64 * pitch;
-            let ring_y = y + pitch * 0.5 - 11.0;
-            let c = provider(&m.name).1;
+            let summary = s.rail_summary(i);
+            let y = rows + slot as f64 * layout.row;
+            let cy = y + layout.row * 0.5;
+            let (provider_id, c) = provider(&m.name);
             let frac = a.ring_frac[slot].value;
             let hov = a.slot_hover[slot].value.clamp(0.0, 1.0);
-
-            ring(x, ring_y, frac, c, alpha, hov);
-            self.icons.draw(&m.name, x, ring_y, 19.0 + hov * 0.8, alpha);
-            let label = match prefs.display {
-                Display::Percent => summary.percent(),
-                Display::Money => format!("{} · {}", prefs.money(summary.spent), summary.percent()),
-                Display::Tokens => compact(summary.tokens),
+            let pinned = a.pin_active[slot].value.clamp(0.0, 1.0);
+            let inset = if prefs.minimal { 4.0 } else { 7.0 };
+            rounded_a(
+                rect(
+                    x + inset,
+                    y + 2.0,
+                    layout.width - inset * 2.0,
+                    layout.row - 4.0,
+                ),
+                if prefs.minimal { 15.0 } else { 11.0 },
+                c,
+                alpha * hov * 0.12,
+            );
+            rounded_a(rect(x + inset, cy - 8.0, 2.0, 16.0), 1.0, c, alpha * pinned);
+            let model_counter = m.antigravity_model().is_some();
+            let (value, caption) = match prefs.display {
+                Display::Percent if model_counter => (compact(summary.headline()), "Tokens".into()),
+                Display::Money if model_counter => (
+                    prefs.money(summary.spent),
+                    format!("{} tok", compact(summary.headline())),
+                ),
+                Display::Percent => {
+                    let window = match summary.account.map(|q| q.window) {
+                        Some(WindowKind::Week) => "Weekly",
+                        Some(WindowKind::Session) => "Session",
+                        Some(_) => "Account",
+                        None if summary.managed => "No data",
+                        None => "Used",
+                    };
+                    (summary.percent(), window.to_string())
+                }
+                Display::Money => (prefs.money(summary.spent), summary.percent()),
+                Display::Tokens => (
+                    compact(summary.headline()),
+                    match prefs.period {
+                        Period::Today => "Today",
+                        Period::Week => "7 days",
+                        Period::Month => "30 days",
+                    }
+                    .into(),
+                ),
             };
-            mid_a(
-                &label,
-                x,
-                ring_y + 32.0,
-                if prefs.display == Display::Money {
-                    9.0
-                } else {
-                    13.0
-                },
+            let money = prefs.display == Display::Money;
+            let value_width = if money { 74.0 } else { 52.0 };
+            if interactive {
+                self.hit(
+                    rect(right - layout.width, y, layout.width, layout.row),
+                    Action::Pin(i),
+                );
+            }
+            let icon_x = x + if prefs.minimal { 30.0 } else { 32.0 };
+            ring(icon_x, cy, frac, c, alpha, hov, prefs.minimal);
+            self.icons.draw(
+                &m.name,
+                icon_x,
+                cy,
+                if prefs.minimal { 24.0 } else { 16.0 },
+                alpha,
+            );
+            if prefs.minimal {
+                if let Some(agent) = source_badge(&m.name, provider_id) {
+                    let bx = icon_x - 14.0;
+                    let by = cy + 14.0;
+                    circle_a(bx, by, 10.5, INK, alpha);
+                    circle_a(bx, by, 9.0, 0x303138, alpha);
+                    self.icons.draw(agent, bx, by, 13.0, alpha);
+                }
+                let tokens = prefs.display == Display::Percent && model_counter;
+                let size = match prefs.display {
+                    Display::Percent if !tokens => 15.0,
+                    Display::Money => 13.0,
+                    _ => 14.0,
+                };
+                let column = layout.width - 64.0;
+                let value_x = right - 10.0 - column * 0.5;
+                text_a(
+                    &value,
+                    value_x,
+                    if tokens { cy - 6.5 } else { cy },
+                    size,
+                    if value == "—" { DIM } else { WHITE },
+                    alpha,
+                    0.5,
+                    column,
+                    true,
+                );
+                if tokens {
+                    mid_a("tokens", value_x, cy + 9.5, 10.0, DIM, alpha, column);
+                }
+                continue;
+            }
+            let (title, mut source) = m.display_labels();
+            if model_counter {
+                source = "Antigravity".into();
+            }
+            let text_width = layout.width - 56.0 - 16.0 - value_width - 4.0;
+            left_a(
+                &title,
+                x + 56.0,
+                if source.is_empty() { cy } else { cy - 8.5 },
+                13.0,
                 WHITE,
                 alpha,
-                66.0,
+                text_width,
             );
-            if interactive {
-                self.hit(rect(right - 68.0, y, 68.0, pitch), Action::Pin(i));
+            if !source.is_empty() {
+                left_a(
+                    &source,
+                    x + 56.0,
+                    cy + 9.0,
+                    11.0,
+                    DIM,
+                    alpha,
+                    layout.width - 128.0,
+                );
             }
+            right_a(
+                &value,
+                right - 16.0,
+                cy - 8.5,
+                if money { 12.0 } else { 14.0 },
+                if value == "—" { DIM } else { WHITE },
+                alpha,
+                value_width,
+            );
+            right_a(
+                &caption,
+                right - 16.0,
+                cy + 9.0,
+                11.0,
+                DIM,
+                alpha,
+                value_width,
+            );
         }
     }
 
@@ -844,9 +1088,9 @@ impl Canvas<'_> {
     ) {
         left_a(title, ox + 20.0, oy + y, 12.0, DIM, alpha, 315.0);
         rounded_a(
-            rect(ox + 20.0, oy + y + 15.0, 320.0, 39.0),
+            rect(ox + 20.0, oy + y + 12.0, 320.0, 34.0),
             11.0,
-            0x101113,
+            0x202226,
             alpha,
         );
         let step = 314.0 / items.len() as f64;
@@ -855,21 +1099,21 @@ impl Canvas<'_> {
         let clamped_pos = pos.clamp(0.0, (items.len().saturating_sub(1)) as f64);
         let pill_x = ox + 23.0 + step * clamped_pos;
         rounded_a(
-            rect(pill_x, oy + y + 18.0, step, 33.0),
+            rect(pill_x, oy + y + 15.0, step, 28.0),
             8.0,
-            0x2b2c2f,
+            0x383b42,
             alpha,
         );
 
         for (i, label) in items.iter().enumerate() {
             let x = ox + 23.0 + step * i as f64;
-            let r = rect(x, oy + y + 18.0, step, 33.0);
+            let r = rect(x, oy + y + 12.0, step, 34.0);
             let active = (1.0 - (pos - i as f64).abs()).clamp(0.0, 1.0);
             let fg = lerp_color(DIM, WHITE, active);
             mid_a(
                 label,
                 x + step / 2.0,
-                oy + y + 34.0,
+                oy + y + 29.0,
                 12.0,
                 fg,
                 alpha,
@@ -892,11 +1136,14 @@ impl Canvas<'_> {
         alpha: f64,
     ) {
         let ox = right - 360.0 + (1.0 - alpha) * 8.0;
-        let oy = center_y - 272.0;
-        let interactive = matches!(s.screen, Screen::Sidebar | Screen::Costs | Screen::Edit(_));
+        let oy = center_y - anim::SETTINGS_ORIGIN;
+        let interactive = matches!(
+            s.screen,
+            Screen::Sidebar | Screen::Models | Screen::Costs | Screen::Edit(_)
+        );
 
         // Close (×) button with smooth hover brighten
-        let close_bg = lerp_color(0x151618, 0x25272b, a.close_hover.value);
+        let close_bg = lerp_color(0x26282e, 0x393b44, a.close_hover.value);
         let close_fg = lerp_color(DIM, WHITE, a.close_hover.value);
         circle_a(ox + 326.0, oy + 51.0, 13.0, close_bg, alpha);
         mid_a("×", ox + 326.0, oy + 50.0, 17.0, close_fg, alpha, 20.0);
@@ -904,34 +1151,30 @@ impl Canvas<'_> {
             self.hit(rect(ox + 306.0, oy + 31.0, 40.0, 40.0), Action::Cancel);
         }
 
-        // Header: smooth crossfade between "Sidebar / Token costs" tabs and Edit title
+        // Header: crossfade between the settings tabs and the editor title
         let edit_t = a.edit_mode_t.value.clamp(0.0, 1.0);
         let tab_header_a = alpha * (1.0 - edit_t);
         if tab_header_a > 0.004 {
             let costs_t = a.costs_tab_t.value.clamp(0.0, 1.0);
-            let sidebar_col = lerp_color(WHITE, MUTE, costs_t);
-            let costs_col = lerp_color(MUTE, WHITE, costs_t);
-            left_a(
-                "Sidebar",
-                ox + 20.0,
-                oy + 51.0,
-                16.0,
-                sidebar_col,
-                tab_header_a,
-                115.0,
-            );
-            left_a(
-                "Token costs",
-                ox + 96.0,
-                oy + 51.0,
-                16.0,
-                costs_col,
-                tab_header_a,
-                115.0,
-            );
-            if interactive && !matches!(s.screen, Screen::Edit(_)) {
-                self.hit(rect(ox + 16.0, oy + 33.0, 74.0, 36.0), Action::Sidebar);
-                self.hit(rect(ox + 92.0, oy + 33.0, 125.0, 36.0), Action::Costs);
+            let models_t = a.models_tab_t.value.clamp(0.0, 1.0);
+            let sidebar_t = 1.0 - costs_t - models_t;
+            for (title, start, end, selected, action) in [
+                ("Sidebar", 10.0, 96.0, sidebar_t, Action::Sidebar),
+                ("Models", 96.0, 181.0, models_t, Action::Models),
+                ("Token costs", 181.0, 303.0, costs_t, Action::Costs),
+            ] {
+                left_a(
+                    title,
+                    ox + start + 10.0,
+                    oy + 51.0,
+                    16.0,
+                    lerp_color(MUTE, WHITE, selected),
+                    tab_header_a,
+                    end - start - 12.0,
+                );
+                if interactive && !matches!(s.screen, Screen::Edit(_)) {
+                    self.hit(rect(ox + start, oy + 33.0, end - start, 36.0), action);
+                }
             }
         }
         let edit_header_a = alpha * edit_t;
@@ -1044,12 +1287,16 @@ impl Canvas<'_> {
         match screen {
             Screen::Sidebar => {
                 let cur = prefs.currency();
-                let money_seg = format!("{} and %", cur.symbol().trim());
+                let money_seg = if prefs.minimal {
+                    "Cost".into()
+                } else {
+                    format!("{} and %", cur.symbol().trim())
+                };
                 self.segment(
                     ox,
                     oy,
                     79.0,
-                    "Show on the rings",
+                    "Show on rail",
                     &["Percent", &money_seg, "Tokens"],
                     a.seg_pos[0].value,
                     0,
@@ -1059,7 +1306,7 @@ impl Canvas<'_> {
                 self.segment(
                     ox,
                     oy,
-                    143.0,
+                    139.0,
                     "Usage data",
                     &["Live feed", "Manual"],
                     a.seg_pos[1].value,
@@ -1070,7 +1317,7 @@ impl Canvas<'_> {
                 self.segment(
                     ox,
                     oy,
-                    207.0,
+                    199.0,
                     "Period",
                     &["Today", "Last 7 days", "Last 30 days"],
                     a.seg_pos[2].value,
@@ -1079,7 +1326,13 @@ impl Canvas<'_> {
                     interactive,
                 );
 
-                let capture_hint = if s.active_agents > 0 {
+                let capture_hint = if s.db.live.iter().any(|m| m.imported) {
+                    if prefs.auto_capture {
+                        "Zeron sync + other local logs".into()
+                    } else {
+                        "Zeron sync only".into()
+                    }
+                } else if s.active_agents > 0 {
                     let noun = if s.active_agents == 1 {
                         "source"
                     } else {
@@ -1095,7 +1348,7 @@ impl Canvas<'_> {
                 };
                 for (y, title, hint, hover, t, action) in [
                     (
-                        284.0,
+                        271.0,
                         "Auto-capture",
                         capture_hint.as_str(),
                         a.capture_hover.value,
@@ -1103,9 +1356,17 @@ impl Canvas<'_> {
                         Action::AutoCapture,
                     ),
                     (
-                        314.0,
-                        "Verbose",
-                        "Token split & trend on hover",
+                        301.0,
+                        "Minimal view",
+                        "Icons and usage only",
+                        a.minimal_hover.value,
+                        a.minimal_t.value,
+                        Action::Minimal,
+                    ),
+                    (
+                        331.0,
+                        "Details",
+                        "Show token breakdown on hover",
                         a.verbose_hover.value,
                         a.verbose_t.value,
                         Action::Verbose,
@@ -1113,7 +1374,7 @@ impl Canvas<'_> {
                 ] {
                     let area = rect(ox + 14.0, oy + y - 14.0, 332.0, 28.0);
                     if hover > 0.01 {
-                        rounded_a(area, 9.0, 0x17191d, alpha * hover);
+                        rounded_a(area, 9.0, 0x25272e, alpha * hover);
                     }
                     left_a(title, ox + 20.0, oy + y, 12.0, WHITE, alpha, 85.0);
                     left_a(hint, ox + 110.0, oy + y, 11.0, MUTE, alpha, 190.0);
@@ -1125,34 +1386,34 @@ impl Canvas<'_> {
                 let cur_hov = a.currency_hover.value.clamp(0.0, 1.0);
                 if cur_hov > 0.01 {
                     rounded_a(
-                        rect(ox + 14.0, oy + 342.0, 198.0, 30.0),
+                        rect(ox + 14.0, oy + 349.0, 198.0, 30.0),
                         9.0,
-                        0x17191d,
+                        0x25272e,
                         alpha * cur_hov,
                     );
                 }
                 let cur = prefs.currency();
                 let cur_label = format!("Currency    {} {}  ▾", cur.symbol().trim(), cur.code());
-                left_a(&cur_label, ox + 20.0, oy + 357.0, 12.0, WHITE, alpha, 192.0);
+                left_a(&cur_label, ox + 20.0, oy + 364.0, 12.0, WHITE, alpha, 192.0);
                 if interactive {
-                    self.hit(rect(ox + 14.0, oy + 341.0, 200.0, 33.0), Action::Currency);
+                    self.hit(rect(ox + 14.0, oy + 348.0, 200.0, 33.0), Action::Currency);
                 }
                 right_a(
                     "Quit TokenRail",
                     ox + 340.0,
-                    oy + 357.0,
+                    oy + 364.0,
                     12.0,
                     DIM,
                     alpha,
                     115.0,
                 );
                 if interactive {
-                    self.hit(rect(ox + 222.0, oy + 341.0, 121.0, 33.0), Action::Quit);
+                    self.hit(rect(ox + 222.0, oy + 348.0, 121.0, 33.0), Action::Quit);
                 }
 
                 if s.error.is_empty() {
                     let upd_hov = a.update_hover.value.clamp(0.0, 1.0);
-                    let row_rect = rect(ox + 16.0, oy + 379.0, 328.0, 30.0);
+                    let row_rect = rect(ox + 16.0, oy + 382.0, 328.0, 30.0);
                     let ver = Version::current();
                     match update {
                         UpdateState::Available(rel) => {
@@ -1161,7 +1422,7 @@ impl Canvas<'_> {
                             left_a(
                                 "Update available",
                                 ox + 26.0,
-                                oy + 394.0,
+                                oy + 397.0,
                                 12.0,
                                 MINT,
                                 alpha,
@@ -1170,7 +1431,7 @@ impl Canvas<'_> {
                             right_a(
                                 &format!("Install {}  ↓", rel.tag),
                                 ox + 334.0,
-                                oy + 394.0,
+                                oy + 397.0,
                                 12.0,
                                 WHITE,
                                 alpha,
@@ -1179,14 +1440,14 @@ impl Canvas<'_> {
                         }
                         UpdateState::Installing(msg) => {
                             rounded_a(row_rect, 9.0, 0x131518, alpha);
-                            mid_a(msg, ox + 180.0, oy + 394.0, 12.0, MINT, alpha, 310.0);
+                            mid_a(msg, ox + 180.0, oy + 397.0, 12.0, MINT, alpha, 310.0);
                         }
                         UpdateState::ReadyToRelaunch(_) => {
                             rounded_a(row_rect, 9.0, 0x0f211c, alpha);
                             mid_a(
                                 "Relaunching…",
                                 ox + 180.0,
-                                oy + 394.0,
+                                oy + 397.0,
                                 12.0,
                                 MINT,
                                 alpha,
@@ -1197,7 +1458,7 @@ impl Canvas<'_> {
                             left_a(
                                 &format!("v{ver}"),
                                 ox + 20.0,
-                                oy + 394.0,
+                                oy + 397.0,
                                 11.0,
                                 MUTE,
                                 alpha,
@@ -1206,7 +1467,7 @@ impl Canvas<'_> {
                             right_a(
                                 "Checking for updates…",
                                 ox + 340.0,
-                                oy + 394.0,
+                                oy + 397.0,
                                 11.0,
                                 DIM,
                                 alpha,
@@ -1215,28 +1476,28 @@ impl Canvas<'_> {
                         }
                         UpdateState::UpToDate => {
                             if upd_hov > 0.01 {
-                                rounded_a(row_rect, 9.0, 0x17191d, alpha * upd_hov);
+                                rounded_a(row_rect, 9.0, 0x25272e, alpha * upd_hov);
                             }
                             left_a(
                                 &format!("v{ver}  ·  Up to date"),
                                 ox + 20.0,
-                                oy + 394.0,
+                                oy + 397.0,
                                 11.0,
                                 MUTE,
                                 alpha,
                                 200.0,
                             );
                             let fg = lerp_color(DIM, WHITE, upd_hov);
-                            right_a("Check", ox + 340.0, oy + 394.0, 11.0, fg, alpha, 80.0);
+                            right_a("Check", ox + 340.0, oy + 397.0, 11.0, fg, alpha, 80.0);
                         }
                         UpdateState::Idle => {
                             if upd_hov > 0.01 {
-                                rounded_a(row_rect, 9.0, 0x17191d, alpha * upd_hov);
+                                rounded_a(row_rect, 9.0, 0x25272e, alpha * upd_hov);
                             }
                             left_a(
                                 &format!("v{ver}"),
                                 ox + 20.0,
-                                oy + 394.0,
+                                oy + 397.0,
                                 11.0,
                                 MUTE,
                                 alpha,
@@ -1246,7 +1507,7 @@ impl Canvas<'_> {
                             right_a(
                                 "Check for updates",
                                 ox + 340.0,
-                                oy + 394.0,
+                                oy + 397.0,
                                 11.0,
                                 fg,
                                 alpha,
@@ -1255,10 +1516,10 @@ impl Canvas<'_> {
                         }
                         UpdateState::Failed(err) => {
                             if upd_hov > 0.01 {
-                                rounded_a(row_rect, 9.0, 0x17191d, alpha * upd_hov);
+                                rounded_a(row_rect, 9.0, 0x25272e, alpha * upd_hov);
                             }
-                            left_a(err, ox + 20.0, oy + 394.0, 11.0, RED, alpha, 255.0);
-                            right_a("Retry", ox + 340.0, oy + 394.0, 11.0, WHITE, alpha, 60.0);
+                            left_a(err, ox + 20.0, oy + 397.0, 11.0, RED, alpha, 255.0);
+                            right_a("Retry", ox + 340.0, oy + 397.0, 11.0, WHITE, alpha, 60.0);
                         }
                     }
                     if interactive {
@@ -1266,6 +1527,7 @@ impl Canvas<'_> {
                     }
                 }
             }
+            Screen::Models => self.paint_models(s, a, ox, oy, alpha, interactive),
             Screen::Costs => self.paint_costs(s, a, ox, oy, alpha, interactive),
             Screen::Edit(index) => {
                 let safe_index = index.filter(|&i| i < s.db.models().len());
@@ -1313,6 +1575,111 @@ impl Canvas<'_> {
         }
     }
 
+    fn paint_models(
+        &mut self,
+        s: &State,
+        a: &Anim,
+        ox: f64,
+        oy: f64,
+        alpha: f64,
+        interactive: bool,
+    ) {
+        let models = s.db.models();
+        let shown = s.rail_visible().count();
+        left_a(
+            "Show on rail",
+            ox + 20.0,
+            oy + 85.0,
+            13.0,
+            WHITE,
+            alpha,
+            180.0,
+        );
+        right_a(
+            &format!("{shown} of {MAX_RAIL} shown"),
+            ox + 340.0,
+            oy + 85.0,
+            12.0,
+            DIM,
+            alpha,
+            128.0,
+        );
+        line_a(ox + 20.0, oy + 103.0, 320.0, alpha);
+
+        if models.is_empty() {
+            mid_a(
+                "No models yet",
+                ox + 180.0,
+                oy + 200.0,
+                15.0,
+                WHITE,
+                alpha,
+                320.0,
+            );
+            mid_a(
+                "Add a model in Token costs to get started.",
+                ox + 180.0,
+                oy + 225.0,
+                12.0,
+                DIM,
+                alpha,
+                320.0,
+            );
+            return;
+        }
+
+        let page = a.page_swap.value.clamp(0.0, 1.0);
+        let opacity = alpha * smoothstep(0.0, 1.0, page);
+        let x = ox + a.page_dir * 8.0 * (1.0 - page);
+        for (slot, i) in s.visible().enumerate() {
+            let m = &models[i];
+            let y = oy + model_row_y(slot);
+            let hit = rect(
+                ox + 12.0,
+                y - MODEL_ROW_HEIGHT / 2.0,
+                336.0,
+                MODEL_ROW_HEIGHT,
+            );
+            let hover = a.cost_row_hover[slot].value.clamp(0.0, 1.0);
+            rounded_a(hit, 10.0, 0x25272e, opacity * hover);
+            self.icons.draw(&m.name, x + 32.0, y, 20.0, opacity);
+            let (name, agent) = m.display_labels();
+            let label_y = if agent.is_empty() { y } else { y - 8.0 };
+            left_a(&name, x + 53.0, label_y, 13.0, WHITE, opacity, 192.0);
+            if !agent.is_empty() {
+                left_a(&agent, x + 53.0, y + 9.0, 11.0, DIM, opacity, 192.0);
+            }
+            let state = a.row_enabled[slot].value;
+            right_a(
+                if m.hidden { "Hidden" } else { "Shown" },
+                x + 296.0,
+                y,
+                11.0,
+                lerp_color(DIM, MINT, state),
+                opacity,
+                49.0,
+            );
+            toggle_switch(x + 306.0, y - 9.0, state, opacity);
+            if interactive {
+                self.hit(hit, Action::ToggleModel(i));
+            }
+        }
+        line_a(ox + 20.0, oy + 350.0, 320.0, alpha);
+        if s.costs_pages() > 1 {
+            self.pager(s, ox + 180.0, oy + 371.0, 110.0, alpha, interactive);
+        }
+        if s.error.is_empty() {
+            let hint = if s.visible().any(|i| models[i].antigravity_model().is_some()) {
+                "Shown Antigravity modes share one row per model."
+            } else if shown == MAX_RAIL && models.len() > MAX_RAIL {
+                "Hide a model to make room for another."
+            } else {
+                "Hidden models still count toward your totals."
+            };
+            mid_a(hint, ox + 180.0, oy + 400.0, 12.0, DIM, alpha, 320.0);
+        }
+    }
+
     fn paint_costs(
         &mut self,
         s: &State,
@@ -1328,8 +1695,6 @@ impl Canvas<'_> {
         let summary_a = alpha * (1.0 - detail_t);
         let detail_a = alpha * detail_t;
 
-        let count = format!("{} / {MAX_RAIL} on rail", s.rail_visible().count());
-        right_a(&count, ox + 294.0, oy + 51.0, 11.0, DIM, alpha, 94.0);
         left_a("Rail", ox + 20.0, oy + 78.0, 11.0, MUTE, alpha, 34.0);
         let name_x = 58.0;
         left_a("Model", ox + name_x, oy + 78.0, 11.0, MUTE, alpha, 78.0);
@@ -1340,7 +1705,21 @@ impl Canvas<'_> {
             }
         }
         if detail_a > 0.004 {
-            for (label, x) in ["Tokens", "In / 1M", "Out / 1M"].iter().zip(columns) {
+            for (label, x) in [
+                if models
+                    .iter()
+                    .any(|m| m.summary(s.day, prefs.period).managed)
+                {
+                    "New"
+                } else {
+                    "Tokens"
+                },
+                "In / 1M",
+                "Out / 1M",
+            ]
+            .iter()
+            .zip(columns)
+            {
                 right_a(label, x, oy + 78.0, 11.0, MUTE, detail_a, 58.0)
             }
         }
@@ -1359,7 +1738,7 @@ impl Canvas<'_> {
                 let w = if m.daily > 0.0 || sum.spent > 0.0 {
                     sum.spent.max(0.01)
                 } else {
-                    (sum.tokens as f64).max(1.0)
+                    (sum.headline() as f64).max(1.0)
                 };
                 trend_today += rel * w;
                 trend_week_avg += w;
@@ -1379,7 +1758,7 @@ impl Canvas<'_> {
                 rounded_a(
                     rect(ox + 12.0, y - 13.0, 336.0, 26.0),
                     9.0,
-                    0x17191d,
+                    0x25272e,
                     row_alpha * row_hov,
                 );
             }
@@ -1395,11 +1774,18 @@ impl Canvas<'_> {
                     Action::ToggleModel(i),
                 );
             }
+            let (mut label, source) = m.display_labels();
+            if let Some((_, mode)) = source.split_once(" · ") {
+                label = format!(
+                    "{} {mode}",
+                    label.split_whitespace().next_back().unwrap_or(&label)
+                );
+            }
             left_a(
-                &m.name,
+                &label,
                 ox + name_x + row_dx,
                 y,
-                12.0,
+                11.0,
                 WHITE,
                 row_alpha,
                 135.0 - name_x,
@@ -1420,7 +1806,7 @@ impl Canvas<'_> {
             }
             if detail_a > 0.004 {
                 let values = [
-                    compact(sum.tokens),
+                    compact(sum.headline()),
                     m.rates[0].to_string(),
                     m.rates[1].to_string(),
                 ];
@@ -1464,7 +1850,15 @@ impl Canvas<'_> {
 
         line_a(ox + 20.0, oy + 223.0, 320.0, alpha);
         if detail_a > 0.004 {
-            let split = if total.reasoning > 0 {
+            let split = if total.managed {
+                format!(
+                    "In {} · Out {} · Read {} · Write {}",
+                    compact(total.input),
+                    compact(total.output),
+                    compact(total.cached),
+                    compact(total.write)
+                )
+            } else if total.reasoning > 0 {
                 format!(
                     "In {} · Out {} · Cache {} · Think {}",
                     compact(total.input),
@@ -1494,7 +1888,7 @@ impl Canvas<'_> {
                 summary_a,
                 100.0,
             );
-            let mixed = token_only && money_only || models.is_empty();
+            let mixed = total.managed || token_only && money_only || models.is_empty();
             let mut values = [total.percent(), prefs.money(total.spent), total.left(prefs)];
             if mixed {
                 values[0] = "—".into();
@@ -1589,7 +1983,11 @@ impl Canvas<'_> {
 
         if s.error.is_empty() && !models.is_empty() {
             let tokens = compact(total.tokens);
-            let mut footer = format!("{tokens} tokens");
+            let mut footer = if total.managed {
+                format!("{} new · {tokens} total", compact(total.headline()))
+            } else {
+                format!("{tokens} tokens")
+            };
             if total.calls > 0 {
                 footer.push_str(&format!("  ·  {} calls", total.calls));
                 if let Some(tps) = total.tok_per_sec() {
@@ -1639,6 +2037,33 @@ impl Canvas<'_> {
                 footer_alpha,
                 320.0,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimal_badges_identify_the_host_and_keep_the_model_icon() {
+        for (name, icon, badge) in [
+            ("Cursor · gemini-4-neon", "gemini", Some("Cursor")),
+            (
+                "Antigravity · gemini-4-neon-high",
+                "gemini",
+                Some("Antigravity"),
+            ),
+            ("Cursor · claude-opus-5-5", "claude", Some("Cursor")),
+            ("Antigravity · gpt-6", "openai", Some("Antigravity")),
+            ("Cursor · default", "cursor", None),
+            ("Antigravity · default", "antigravity", None),
+            ("Gemini CLI · gemini-4-neon", "gemini", None),
+            ("Codex · gpt-6.3-astra", "openai", None),
+            ("Grok · grok-4.7", "grok", None),
+        ] {
+            assert_eq!(provider(name).0, icon);
+            assert_eq!(source_badge(name, icon), badge);
         }
     }
 }

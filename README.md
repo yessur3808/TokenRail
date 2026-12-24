@@ -1,24 +1,33 @@
 <div align="center">
-  <img src="icons/TokenRail.svg" width="92" alt="">
+  <img src="icons/TokenRail.svg" width="84" alt="">
   <h1>TokenRail</h1>
-  <p><strong>See what you’ve spent on AI today, right at the edge of your Mac.</strong></p>
-  <p>macOS 13+ &nbsp; · &nbsp; Apple Silicon and Intel &nbsp; · &nbsp; Rust + AppKit</p>
+  <p><strong>Your AI usage, at a glance.</strong></p>
+  <p>Hover at the edge of your Mac screen to check tokens, spending and limits across your AI tools.</p>
   <p>
     <a href="https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip"><strong>Download for Mac ↓</strong></a>
+    &nbsp; · &nbsp; <a href="https://yessur3808.github.io/TokenRail/">Try the interactive preview</a>
     &nbsp; · &nbsp; <a href="#install">Install</a>
     &nbsp; · &nbsp; <a href="#connect-a-model">Connect a model</a>
-    &nbsp; · &nbsp; <a href="https://github.com/yessur3808/TokenRail/releases/latest">Release notes</a>
   </p>
-  <a href="https://github.com/yessur3808/TokenRail/releases/download/v0.1.0/TokenRail-demo.mp4"><img src="media/overview.webp" width="960" alt="TokenRail walkthrough. Hover over a model ring to see spending, pin the card, check total costs and switch to tokens for a local Ollama model."></a>
-  <p><a href="https://github.com/yessur3808/TokenRail/releases/download/v0.1.0/TokenRail-demo.mp4">▶ 20-second demo with sound · 1080p</a> &nbsp; · &nbsp; <a href="media/poster.jpg">Still image</a></p>
-  <sub>Animated walkthrough rendered with Brag from the app’s Rust layout and sample data.</sub>
+  <a href="https://yessur3808.github.io/TokenRail/#demo"><img src="docs/assets/tokenrail.jpg" width="960" alt="Watch TokenRail’s Minimal view demo. Usage rings show percentages or token counts, with separate badges for Cursor and Antigravity."></a>
+  <p><a href="https://yessur3808.github.io/TokenRail/#demo">▶ Watch the 20-second walkthrough</a> &nbsp; · &nbsp; <a href="https://yessur3808.github.io/TokenRail/assets/tokenrail.mp4">1080p video</a> &nbsp; · &nbsp; <a href="docs/assets/tokenrail.jpg">Poster</a></p>
+  <sub>macOS 13+ &nbsp; · &nbsp; Apple silicon and Intel &nbsp; · &nbsp; Rust + AppKit</sub>
 </div>
+
+## What the rail shows
+
+- **Usage and cost.** Track tokens or set a daily budget. Hover over a row for details and click to pin the card while you work.
+- **One model across tools.** In [Minimal view](#minimal-view), a small badge distinguishes Gemini in Cursor from Gemini in Antigravity. Hover to see the full name. [Choose which models appear](#show-or-hide-individual-models) without dropping their usage from totals.
+- **Account limits.** With [optional Zeron sync](#optional-zeron-integration), check shared quotas and reset times where available. Antigravity groups reasoning modes under one model so you can see the total and inspect each mode on hover.
+
+> [!NOTE]
+> The interactive preview and video use sample data from the current source build. The [Mac download](https://github.com/yessur3808/TokenRail/releases/latest) follows the latest release. Version 0.7.0 predates Minimal view, the Models tab and Zeron sync. [Build from source](#build-from-source) for the features shown in the demo.
 
 ## Install
 
 ### Fast install or update (recommended)
 
-Works for both fresh installs and upgrading any older version (`0.1.0+`) in ~2 seconds. It verifies the SHA-256 checksum, replaces `TokenRail.app` atomically while preserving your saved usage data, clears quarantine, and relaunches automatically:
+The installer downloads the latest release, verifies its SHA-256 checksum and replaces `TokenRail.app`. It preserves your usage data, clears quarantine and reopens the app. [Review the installer](install.sh) before running it.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yessur3808/TokenRail/main/install.sh | bash
@@ -51,32 +60,44 @@ Expect `TokenRail-macOS.zip: OK`. If the result differs, discard the ZIP and dow
 
 ## Your first minute
 
-**TokenRail starts straight in Live feed with automatic local capture enabled** — no fake demo data. If you already use **Claude Code**, **Codex CLI**, **Gemini CLI**, **OpenCode**, **Cline**, **Roo Code**, **Kilo Code**, **Pi**, **Ollama**, or **LM Studio** on your Mac, your real models and usage populate automatically.
+TokenRail starts in **Live feed** with automatic local capture enabled. It reads supported logs from Claude Code, Codex CLI, Gemini CLI, OpenCode, Cline, Roo Code, Kilo Code and Pi. It can also discover installed [local models](#connect-a-model). For Ollama and LM Studio, send completed responses to TokenRail to start counting usage.
 
-Click the **gear** or right-click the rail. In **Sidebar**, choose how to supply your numbers.
+Hover over a row for usage details. Click the row to pin its card and click again to unpin. Open settings with the **gear** at the top right or right-click the rail. In **Sidebar**, choose how to supply your numbers.
 
 | Mode | Best for | What to do |
 | --- | --- | --- |
-| Live feed | Automatic local agent logs, local models, or piped API responses | Enabled by default. Uses macOS `FSEvents` (zero polling, 0.0% idle CPU) to ingest new usage as local agents write logs, plus `record`, `tap`, and `serve`. |
+| Live feed | Automatic local agent logs, local models, or piped API responses | Enabled by default. Uses macOS `FSEvents` to ingest new usage as local agents write logs, plus `record`, `tap`, and `serve`. |
 | Manual | Entering a dashboard total without code | Switch to **Manual**, open **Token costs → Add model**, set a limit, then enter today’s counts or spending. Choose **Done → Save changes**. |
 
 **Want a quick manual example?** Switch to **Manual**, name a model `My assistant`, enter `5` as the daily spend limit and `1.25` as extra spend today. Leave token counts at zero. After saving, you’ll see **25%** used and **3.75** left in your chosen currency. Manual entries replace today’s values. Only add extra spend for charges the token rates don’t already cover.
 
-### Choose your eight rings
+### Minimal view
+
+Turn on **Settings → Sidebar → Minimal view** and choose **Save changes** to show just the icon, usage ring and selected value for each model. A badge at the bottom left identifies models used through Cursor or Antigravity. Hover for the full model name and details or click to pin. Turn Minimal view off to restore model names and subtitles.
+
+### Show or hide individual models
 
 **Manual** and **Live feed** each show up to eight models at once. The first eight appear automatically, including when you upgrade. TokenRail keeps tracking the others and includes them in totals.
 
-1. Open **Settings → Token costs**. The header shows how many of the eight slots are in use.
-2. Use the arrows below the list to browse all models. Hover over a row to see a longer name at the bottom.
-3. Turn off a **Rail** switch to free a slot, turn on the one you want, then choose **Save changes**. Click the model name to edit its budget or rates.
+1. Open **Settings → Models**. Each row shows the model and, when available, the agent that reported it.
+2. Click a row to switch between **Shown** and **Hidden**. Browse additional models with the arrows. If all eight slots are full, hide one before showing another.
+3. Choose **Save changes**. Closing without saving discards the edits. If you hide every model, click **+ Show models** on the rail to bring one back.
 
-Enable **Settings → Sidebar → Verbose** for input, output, cache and a seven-day trend on hover. In Terminal, run `/Applications/TokenRail.app/Contents/MacOS/tokenrail status --verbose` to list all live models with token breakdowns and a marker for hidden rows.
+The **Rail** switches under **Token costs** control the same selection. Click the model name there to edit its budget or rates.
+
+Enable **Settings → Sidebar → Details** for the token breakdown on hover. Models with a custom budget also show a seven-day trend. In Terminal, run `/Applications/TokenRail.app/Contents/MacOS/tokenrail status --verbose` to list all live models with token breakdowns and a marker for hidden rows.
+
+## Optional Zeron integration
+
+The [local sync helper](tools/zeron/README.md) imports usage from supported agent logs and Zeron journals. For imported models with no custom budget, **Percent** shows the shared account window reported by Zeron. A dash means no current reading is available. **Tokens** excludes cache reads. Turn on **Details** to see cache reads, writes and the full processed total.
+
+Antigravity shows one new-token counter per base model when quota data is unavailable. For example, Gemini Neon High and Medium share a rail row. Hover to see the breakdown. **Settings → Models** lets you include or exclude individual modes. A mode with its own budget has a separate row. Token costs and CLI output retain the original records.
 
 ## Connect a model
 
 TokenRail supports three zero-key ways to capture real usage in **Live feed** mode:
 
-1. **Automatic real-time log capture (on by default)**: Watches existing local agent log folders via macOS `FSEvents` (event-driven, zero polling, 0.0% idle CPU) and incrementally imports new turns as they finish — automatically picking up newly installed agents on expand or wake:
+1. **Automatic real-time log capture (on by default)**: Watches existing local agent log folders via macOS `FSEvents` and incrementally imports new turns as they finish — automatically picking up newly installed agents on expand or wake:
    - **Claude Code** (`~/.claude/projects/`, `~/.config/claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects`)
    - **Codex CLI** (`~/.codex/sessions/`, `~/.codex/archived_sessions/`, or `$CODEX_HOME/sessions`)
    - **Gemini CLI** (`~/.gemini/tmp/*/chats/*.json`)
@@ -228,4 +249,6 @@ The script signs the bundle locally, verifies the signature and creates `dist/To
 
 ## Credits
 
-Provider marks come from [Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0, with fixed sizing and white fill. See the [icon license](icons/LICENSE). Marks belong to their respective owners.
+The [walkthrough](https://yessur3808.github.io/TokenRail/#demo) was made with [Brag](https://github.com/latent-spaces/brag), TokenRail’s native AppKit renderer and sample usage data. Sound generated the original instrumental.
+
+Provider marks come from [Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0, with fixed sizing and white fill except for the color Antigravity badge. See the [icon license](icons/LICENSE). Marks belong to their respective owners.

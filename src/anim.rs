@@ -85,43 +85,65 @@ pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-/// Compact larger sets and leave room for the verbose card on a single ring.
-pub fn rail_slot_pitch(s: &State) -> f64 {
-    match s.rail_visible().count() {
-        1 if s.db.settings.verbose => card_dimensions(true).1,
-        0..=4 => 88.0,
-        _ => 68.0,
-    }
+// Drawing, pointer routing and window sizing share these point coordinates.
+pub const RAIL_WIDTH: f64 = 246.0;
+#[cfg(target_os = "macos")]
+pub const SETTINGS_ORIGIN: f64 = 252.0;
+#[derive(Clone, Copy)]
+pub struct RailLayout {
+    pub width: f64,
+    pub header: f64,
+    pub row: f64,
 }
 
-/// Resting hover card `(width, height)` for standard vs verbose mode.
-pub fn card_dimensions(verbose: bool) -> (f64, f64) {
-    if verbose {
-        (238.0, 132.0)
+pub fn rail_layout(s: &State) -> RailLayout {
+    if s.db.settings.minimal {
+        RailLayout {
+            width: if s.db.settings.display == crate::model::Display::Money {
+                134.0
+            } else {
+                104.0
+            },
+            header: 48.0,
+            row: 58.0,
+        }
     } else {
-        (186.0, 88.0)
+        RailLayout {
+            width: RAIL_WIDTH,
+            header: 48.0,
+            row: 52.0,
+        }
     }
 }
 
-/// Active slots area height inside the rail pill (always even, at least `card_h`).
+pub const LIP: f64 = 8.0;
+pub const CARD_GAP: f64 = 8.0;
+pub const CARD_WIDTH: f64 = 310.0;
+
+pub fn card_height(s: &State, idx: usize) -> f64 {
+    let show_details = s.db.settings.verbose
+        && s.db.models().get(idx).is_some_and(|_| {
+            let summary = s.rail_summary(idx);
+            !summary.managed || summary.tokens > 0
+        });
+    if show_details { 184.0 } else { 128.0 }
+}
+
 pub fn rail_slots_height(s: &State) -> f64 {
-    let pitch = rail_slot_pitch(s);
-    s.rail_visible().count().max(1) as f64 * pitch
+    s.rail_visible().count().max(1) as f64 * rail_layout(s).row
 }
 
-/// Height of the full rail window (including top/bottom margins and gear button; always even).
 pub fn rail_total_height(s: &State) -> f64 {
-    110.0 + rail_slots_height(s)
+    2.0 * LIP + rail_layout(s).header + rail_slots_height(s) + 8.0
 }
 
-/// Vertical offset from `rail_top` for the hover card aligned to `slot`, clamped cleanly inside the rail.
-pub fn card_target_y(s: &State, slot: usize) -> f64 {
-    let pitch = rail_slot_pitch(s);
-    let (_, card_h) = card_dimensions(s.db.settings.verbose);
-    let slots_h = rail_slots_height(s);
-    let slot_center = slot as f64 * pitch + pitch * 0.5;
-    let max_y = (slots_h - card_h).max(0.0);
-    (slot_center - card_h * 0.5).clamp(0.0, max_y)
+/// Offset of the card from the canvas center. A short rail stays centered
+/// when the card needs more vertical space than the rail itself.
+fn card_target_y(s: &State, slot: usize, h: f64) -> f64 {
+    let top = -rail_total_height(s) * 0.5 + LIP;
+    let center = top + rail_layout(s).header + (slot as f64 + 0.5) * rail_layout(s).row;
+    let limit = (-top - h * 0.5).max(0.0);
+    center.clamp(-limit, limit) - h * 0.5
 }
 
 /// Resting tight window size for a given state (always even height).
@@ -129,18 +151,25 @@ pub fn resting_size(s: &State) -> (f64, f64) {
     match s.screen {
         Screen::Dot => (19.0, 104.0),
         Screen::Rail => {
-            let (cw, _) = card_dimensions(s.db.settings.verbose);
-            (
-                if s.open().is_some() { 68.0 + cw } else { 68.0 },
-                rail_total_height(s),
-            )
+            let rh = rail_total_height(s);
+            if let Some(idx) = s.open() {
+                (
+                    rail_layout(s).width + CARD_GAP + CARD_WIDTH,
+                    rh.max(card_height(s, idx) + 2.0),
+                )
+            } else {
+                (rail_layout(s).width, rh)
+            }
         }
-        Screen::Sidebar | Screen::Costs | Screen::Edit(_) => (360.0, 544.0),
+        Screen::Sidebar | Screen::Models | Screen::Costs | Screen::Edit(_) => (360.0, 476.0),
     }
 }
 
 fn is_settings(screen: Screen) -> bool {
-    matches!(screen, Screen::Sidebar | Screen::Costs | Screen::Edit(_))
+    matches!(
+        screen,
+        Screen::Sidebar | Screen::Models | Screen::Costs | Screen::Edit(_)
+    )
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -153,6 +182,7 @@ pub enum HoverTarget {
     Currency,
     AutoCapture,
     Verbose,
+    Minimal,
     Update,
     CostRow(usize),
 }
@@ -165,19 +195,15 @@ pub struct Anim {
     pub shell_r: Spring,
     pub shell_lip: Spring,
 
-    // Gear button below the shell
-    pub gear_y: Spring,   // relative to canvas vertical center
-    pub gear_vis: Spring, // 0..1 visibility & scale
-    pub gear_rot: Spring, // 0..1 (maps to 0..60 deg)
-
     // Staged mode content opacities
     pub dot_alpha: Spring,
     pub rail_alpha: Spring,
     pub settings_alpha: Spring,
 
     // Hover / pin detail card in Rail mode
-    pub card_open: Spring,   // 0..1 horizontal extension
-    pub card_slot_y: Spring, // offset from rail_top
+    pub card_open: Spring, // 0..1 horizontal extension
+    pub card_h: Spring,
+    pub card_slot_y: Spring, // offset from canvas center
     pub card_swap: Spring,   // 0..1 text crossfade while gliding between models
     pub card_curr: Option<usize>,
     pub card_prev: Option<usize>,
@@ -188,12 +214,14 @@ pub struct Anim {
     pub settings_prev: Option<Screen>,
     pub settings_swap: Spring,
     pub settings_slide_dir: f64,
-    pub costs_tab_t: Spring, // 0 = Sidebar, 1 = Costs
-    pub edit_mode_t: Spring, // 0 = Sidebar/Costs, 1 = Edit
+    pub models_tab_t: Spring,
+    pub costs_tab_t: Spring,
+    pub edit_mode_t: Spring, // 0 = settings tabs, 1 = Edit
     pub seg_pos: [Spring; 3],
     pub detail_t: Spring,
     pub auto_capture_t: Spring,
     pub verbose_t: Spring,
+    pub minimal_t: Spring,
 
     // Costs page transition
     pub page_swap: Spring,
@@ -212,6 +240,7 @@ pub struct Anim {
     pub currency_hover: Spring,
     pub capture_hover: Spring,
     pub verbose_hover: Spring,
+    pub minimal_hover: Spring,
     pub update_hover: Spring,
     pub row_enabled: [Spring; COSTS_PER_PAGE],
     pub cost_row_hover: [Spring; COSTS_PER_PAGE],
@@ -236,13 +265,11 @@ impl Anim {
             shell_h: Spring::new(76.0, 0.48, 0.95, 0.05),
             shell_r: Spring::new(9.0, 0.48, 0.95, 0.05),
             shell_lip: Spring::new(14.0, 0.48, 0.95, 0.05),
-            gear_y: Spring::new(52.0, 0.48, 0.95, 0.05),
-            gear_vis: Spring::new(0.0, 0.38, 0.96, 0.0012),
-            gear_rot: Spring::new(0.0, 0.48, 0.92, 0.0012),
             dot_alpha: Spring::new(1.0, 0.30, 1.0, 0.0012),
             rail_alpha: Spring::new(0.0, 0.36, 1.0, 0.0012),
             settings_alpha: Spring::new(0.0, 0.36, 1.0, 0.0012),
             card_open: Spring::new(0.0, 0.40, 0.94, 0.001),
+            card_h: Spring::new(128.0, 0.38, 0.92, 0.05),
             card_slot_y: Spring::new(0.0, 0.38, 0.92, 0.05),
             card_swap: Spring::new(1.0, 0.34, 1.0, 0.0012),
             card_curr: None,
@@ -252,6 +279,7 @@ impl Anim {
             settings_prev: None,
             settings_swap: Spring::new(1.0, 0.34, 1.0, 0.0012),
             settings_slide_dir: 1.0,
+            models_tab_t: Spring::new(0.0, 0.34, 1.0, 0.0012),
             costs_tab_t: Spring::new(0.0, 0.34, 1.0, 0.0012),
             edit_mode_t: Spring::new(0.0, 0.34, 1.0, 0.0012),
             seg_pos: [
@@ -262,6 +290,7 @@ impl Anim {
             detail_t: Spring::new(0.0, 0.36, 0.94, 0.0012),
             auto_capture_t: Spring::new(0.0, 0.30, 0.92, 0.0015),
             verbose_t: Spring::new(0.0, 0.30, 0.92, 0.0015),
+            minimal_t: Spring::new(0.0, 0.30, 0.92, 0.0015),
             page_swap: Spring::new(1.0, 0.32, 1.0, 0.0012),
             page_dir: 1.0,
             last_costs_page: 0,
@@ -274,6 +303,7 @@ impl Anim {
             currency_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             capture_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             verbose_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
+            minimal_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             update_hover: Spring::new(0.0, 0.24, 1.0, 0.0015),
             row_enabled: [Spring::new(0.0, 0.30, 0.92, 0.0015); COSTS_PER_PAGE],
             cost_row_hover: [Spring::new(0.0, 0.24, 1.0, 0.0015); COSTS_PER_PAGE],
@@ -338,6 +368,15 @@ impl Anim {
             0.24,
             1.0,
         );
+        self.minimal_hover.set_target(
+            if target == HoverTarget::Minimal {
+                1.0
+            } else {
+                0.0
+            },
+            0.24,
+            1.0,
+        );
         self.update_hover.set_target(
             if target == HoverTarget::Update {
                 1.0
@@ -367,23 +406,14 @@ impl Anim {
         self.last_screen = screen;
 
         // 1. Shell morph targets
-        let (tw, ttop, th, tr, tlip, tgy, tgvis, tgrot) = match screen {
-            Screen::Dot => (19.0, -38.0, 76.0, 9.0, 14.0, 52.0, 0.0, 0.0),
+        let (tw, ttop, th, tr, tlip) = match screen {
+            Screen::Dot => (19.0, -38.0, 76.0, 9.0, 14.0),
             Screen::Rail => {
-                let rh = rail_total_height(s);
-                (
-                    68.0,
-                    -rh * 0.5 + 24.0,
-                    rh - 104.0,
-                    24.0,
-                    24.0,
-                    rh * 0.5 - 39.0,
-                    1.0,
-                    0.0,
-                )
+                let height = rail_total_height(s) - 2.0 * LIP;
+                (rail_layout(s).width, -height * 0.5, height, 18.0, LIP)
             }
-            Screen::Sidebar | Screen::Costs | Screen::Edit(_) => {
-                (360.0, -250.0, 460.0, 26.0, 22.0, 239.0, 1.0, 1.0)
+            Screen::Sidebar | Screen::Models | Screen::Costs | Screen::Edit(_) => {
+                (360.0, -230.0, 460.0, 18.0, LIP)
             }
         };
 
@@ -398,10 +428,6 @@ impl Anim {
         self.shell_h.set_target(th, shell_resp, shell_damp);
         self.shell_r.set_target(tr, shell_resp, shell_damp);
         self.shell_lip.set_target(tlip, shell_resp, shell_damp);
-        self.gear_y.set_target(tgy, shell_resp, shell_damp);
-        self.gear_vis
-            .set_target(tgvis, if tgvis > 0.5 { 0.40 } else { 0.26 }, 0.96);
-        self.gear_rot.set_target(tgrot, 0.48, 0.92);
 
         // 2. Mode content alphas
         let in_dot = screen == Screen::Dot;
@@ -430,8 +456,10 @@ impl Anim {
         match desired_card {
             Some(idx) => {
                 let slot = s.rail_visible().position(|m| m == idx).unwrap_or(0);
-                let target_y = card_target_y(s, slot);
+                let height = card_height(s, idx);
+                let target_y = card_target_y(s, slot, height);
                 if self.card_open.value < 0.04 {
+                    self.card_h.snap(height);
                     self.card_slot_y.snap(target_y);
                     self.card_curr = Some(idx);
                     self.card_prev = None;
@@ -447,6 +475,7 @@ impl Anim {
                     self.card_swap.snap(0.0);
                     self.card_swap.set_target(1.0, 0.34, 1.0);
                 }
+                self.card_h.set_target(height, 0.38, 0.92);
                 self.card_slot_y.set_target(target_y, 0.38, 0.92);
                 self.card_open.set_target(1.0, 0.40, 0.94);
             }
@@ -468,6 +497,8 @@ impl Anim {
                 self.settings_curr = screen;
                 self.settings_prev = None;
                 self.settings_swap.snap(1.0);
+                self.models_tab_t
+                    .snap(if screen == Screen::Models { 1.0 } else { 0.0 });
                 self.costs_tab_t
                     .snap(if screen == Screen::Costs { 1.0 } else { 0.0 });
                 self.edit_mode_t.snap(if matches!(screen, Screen::Edit(_)) {
@@ -483,12 +514,14 @@ impl Anim {
                 self.auto_capture_t
                     .snap(if prefs.auto_capture { 1.0 } else { 0.0 });
                 self.verbose_t.snap(if prefs.verbose { 1.0 } else { 0.0 });
+                self.minimal_t.snap(if prefs.minimal { 1.0 } else { 0.0 });
             } else {
                 if self.settings_curr != screen {
                     let rank = |sc: Screen| match sc {
                         Screen::Sidebar => 0,
-                        Screen::Costs => 1,
-                        Screen::Edit(_) => 2,
+                        Screen::Models => 1,
+                        Screen::Costs => 2,
+                        Screen::Edit(_) => 3,
                         _ => 0,
                     };
                     self.settings_slide_dir = if rank(screen) >= rank(self.settings_curr) {
@@ -502,6 +535,11 @@ impl Anim {
                     self.settings_swap.set_target(1.0, 0.34, 1.0);
                 }
                 if !matches!(screen, Screen::Edit(_)) {
+                    self.models_tab_t.set_target(
+                        if screen == Screen::Models { 1.0 } else { 0.0 },
+                        0.34,
+                        1.0,
+                    );
                     self.costs_tab_t.set_target(
                         if screen == Screen::Costs { 1.0 } else { 0.0 },
                         0.34,
@@ -530,12 +568,14 @@ impl Anim {
                 );
                 self.verbose_t
                     .set_target(if prefs.verbose { 1.0 } else { 0.0 }, 0.30, 0.92);
+                self.minimal_t
+                    .set_target(if prefs.minimal { 1.0 } else { 0.0 }, 0.30, 0.92);
             }
         }
 
         // Animate a selection in place, but never slide a previous model's
         // switch into the new one when moving between pages.
-        if screen == Screen::Costs {
+        if matches!(screen, Screen::Models | Screen::Costs) {
             for (slot, i) in s.visible().enumerate() {
                 let value = if s.db.models()[i].hidden { 0.0 } else { 1.0 };
                 if prev_screen != screen || self.last_costs_page != s.costs_page {
@@ -603,16 +643,15 @@ impl Anim {
         active |= self.shell_h.step(dt);
         active |= self.shell_r.step(dt);
         active |= self.shell_lip.step(dt);
-        active |= self.gear_y.step(dt);
-        active |= self.gear_vis.step(dt);
-        active |= self.gear_rot.step(dt);
         active |= self.dot_alpha.step(dt);
         active |= self.rail_alpha.step(dt);
         active |= self.settings_alpha.step(dt);
         active |= self.card_open.step(dt);
+        active |= self.card_h.step(dt);
         active |= self.card_slot_y.step(dt);
         active |= self.card_swap.step(dt);
         active |= self.settings_swap.step(dt);
+        active |= self.models_tab_t.step(dt);
         active |= self.costs_tab_t.step(dt);
         active |= self.edit_mode_t.step(dt);
         for s in &mut self.seg_pos {
@@ -621,6 +660,7 @@ impl Anim {
         active |= self.detail_t.step(dt);
         active |= self.auto_capture_t.step(dt);
         active |= self.verbose_t.step(dt);
+        active |= self.minimal_t.step(dt);
         active |= self.page_swap.step(dt);
         for i in 0..MAX_RAIL {
             active |= self.ring_frac[i].step(dt);
@@ -636,6 +676,7 @@ impl Anim {
         active |= self.currency_hover.step(dt);
         active |= self.capture_hover.step(dt);
         active |= self.verbose_hover.step(dt);
+        active |= self.minimal_hover.step(dt);
         active |= self.update_hover.step(dt);
 
         if self.card_open.is_settled() && self.card_open.value <= 0.001 {
@@ -658,22 +699,22 @@ impl Anim {
             && self.shell_h.is_settled()
             && self.shell_r.is_settled()
             && self.shell_lip.is_settled()
-            && self.gear_y.is_settled()
-            && self.gear_vis.is_settled()
-            && self.gear_rot.is_settled()
             && self.dot_alpha.is_settled()
             && self.rail_alpha.is_settled()
             && self.settings_alpha.is_settled()
             && self.card_open.is_settled()
+            && self.card_h.is_settled()
             && self.card_slot_y.is_settled()
             && self.card_swap.is_settled()
             && self.settings_swap.is_settled()
+            && self.models_tab_t.is_settled()
             && self.costs_tab_t.is_settled()
             && self.edit_mode_t.is_settled()
             && self.seg_pos.iter().all(Spring::is_settled)
             && self.detail_t.is_settled()
             && self.auto_capture_t.is_settled()
             && self.verbose_t.is_settled()
+            && self.minimal_t.is_settled()
             && self.page_swap.is_settled()
             && self.ring_frac.iter().all(Spring::is_settled)
             && self.slot_hover.iter().all(Spring::is_settled)
@@ -686,6 +727,7 @@ impl Anim {
             && self.currency_hover.is_settled()
             && self.capture_hover.is_settled()
             && self.verbose_hover.is_settled()
+            && self.minimal_hover.is_settled()
             && self.update_hover.is_settled()
     }
 
@@ -696,15 +738,16 @@ impl Anim {
     }
 
     /// Effective opacity of the rail icons/rings (gated so they never crush inside Dot or Settings).
-    pub fn effective_rail_alpha(&self) -> f64 {
-        let above_dot = smoothstep(28.0, 64.0, self.shell_w.value);
-        let below_settings = smoothstep(155.0, 78.0, self.shell_w.value);
+    pub fn effective_rail_alpha(&self, s: &State) -> f64 {
+        let width = rail_layout(s).width;
+        let above_dot = smoothstep((width * 0.46).min(90.0), width - 4.0, self.shell_w.value);
+        let below_settings = smoothstep((width + 85.0).min(310.0), width + 6.0, self.shell_w.value);
         (self.rail_alpha.value.clamp(0.0, 1.0) * above_dot * below_settings).clamp(0.0, 1.0)
     }
 
     /// Effective opacity of the Settings panel contents (blooms in cleanly as container finishes expanding).
     pub fn effective_settings_alpha(&self) -> f64 {
-        let wide = smoothstep(210.0, 352.0, self.shell_w.value);
+        let wide = smoothstep(260.0, 352.0, self.shell_w.value);
         let tall = smoothstep(310.0, 452.0, self.shell_h.value);
         (self.settings_alpha.value.clamp(0.0, 1.0) * wide * tall).clamp(0.0, 1.0)
     }
@@ -716,11 +759,10 @@ impl Anim {
         if self.is_idle() {
             return (rw, rh);
         }
-        let (card_w_full, _) = card_dimensions(s.db.settings.verbose);
         let max_shell_w = self.shell_w.value.max(self.shell_w.target);
         let max_card_open = self.card_open.value.max(self.card_open.target);
         let max_card_w = if max_card_open > 0.002 {
-            68.0 + card_w_full * max_card_open.clamp(0.0, 1.0)
+            rail_layout(s).width + (CARD_GAP + CARD_WIDTH) * max_card_open.clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -728,11 +770,13 @@ impl Anim {
 
         let top_curr = (-(self.shell_top.value - self.shell_lip.value)).max(0.0);
         let top_targ = (-(self.shell_top.target - self.shell_lip.target)).max(0.0);
-        let bot_curr = (self.shell_top.value + self.shell_h.value + self.shell_lip.value)
-            .max(self.gear_y.value + 24.0);
-        let bot_targ = (self.shell_top.target + self.shell_h.target + self.shell_lip.target)
-            .max(self.gear_y.target + 24.0);
-        let half_h = top_curr.max(top_targ).max(bot_curr).max(bot_targ);
+        let bot_curr = self.shell_top.value + self.shell_h.value + self.shell_lip.value;
+        let bot_targ = self.shell_top.target + self.shell_h.target + self.shell_lip.target;
+        let mut half_h = top_curr.max(top_targ).max(bot_curr).max(bot_targ);
+        if max_card_open > 0.002 {
+            let y = self.card_slot_y.value;
+            half_h = half_h.max(-y).max(y + self.card_h.value);
+        }
         let mut h = (half_h * 2.0).ceil().max(rh);
         if (h as i64) % 2 != 0 {
             h += 1.0;
