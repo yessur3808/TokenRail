@@ -170,17 +170,26 @@ impl Canvas<'_> {
             live,
             |i| Action::SpendChart(i == 1),
         );
-        for (i, (count, label)) in [(30, "30 days"), (7, "7 days"), (1, "Today")]
-            .into_iter()
-            .enumerate()
-        {
+        let totals = [(30, "30 days"), (7, "7 days"), (1, "Today")].map(|(count, label)| {
+            (
+                format_total(&days[days.len().saturating_sub(count)..]),
+                label,
+            )
+        });
+        // Keep a shared point size across columns, even for long currencies.
+        let widest = totals
+            .iter()
+            .map(|(text, _)| measure_w(text, 19., W_MEDIUM))
+            .fold(0., f64::max);
+        let size = (19. * 96. / widest.max(1.)).clamp(11., 19.);
+        for (i, (total, label)) in totals.iter().enumerate() {
             let col = x + 30. + 114. * i as f64;
             left_a(label, col, y + 157., 11.5, DIM, a, 106.);
             text_w(
-                &format_total(&days[days.len().saturating_sub(count)..]),
+                total,
                 col,
                 y + 181.,
-                19.,
+                size,
                 W_MEDIUM,
                 TEXT,
                 a,

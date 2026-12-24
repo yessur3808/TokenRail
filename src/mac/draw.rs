@@ -1751,9 +1751,9 @@ impl Canvas<'_> {
             let tab_selected = f64::from(s.panel == SettingsPanel::Rail);
 
             // Hover tint on inactive tabs
-            for i in 0..4 {
+            for (i, hover) in a.tab_hover.iter().enumerate() {
                 let active = tab_selected * (1.0 - (tab_pos - i as f64).abs()).clamp(0.0, 1.0);
-                let hov = a.tab_hover[i].value.clamp(0.0, 1.0) * (1.0 - active);
+                let hov = hover.value.clamp(0.0, 1.0) * (1.0 - active);
                 if hov > 0.01 {
                     rounded_a(
                         rect(
