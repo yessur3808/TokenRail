@@ -459,11 +459,14 @@ fn settings_segments_and_tabs_animate_smoothly() {
     s.screen = Screen::Style;
     s.db.settings.appearance.glass = false;
     s.db.settings.appearance.tint = Tint::Dark;
+    s.db.settings.minimal = true;
+    s.db.settings.compact = true;
     a.sync(&s);
     a.step(0.06);
     assert!(a.tab_pos.value > 2.05 && a.tab_pos.value < 2.95);
     assert!(a.seg_pos[3].value > 0.05 && a.seg_pos[3].value < 0.95);
     assert!(a.seg_pos[4].value > 0.1 && a.seg_pos[4].value < 1.9);
+    assert!(a.seg_pos[5].value > 0.1 && a.seg_pos[5].value < 2.0);
     for _ in 0..120 {
         if !a.step(1.0 / 120.0) {
             break;
@@ -473,6 +476,7 @@ fn settings_segments_and_tabs_animate_smoothly() {
     assert_eq!(a.tab_pos.value, 3.0);
     assert_eq!(a.seg_pos[3].value, 1.0);
     assert_eq!(a.seg_pos[4].value, 2.0);
+    assert_eq!(a.seg_pos[5].value, 2.0);
 
     // Interactive hover micro-states animate and settle cleanly
     for target in [
@@ -487,7 +491,6 @@ fn settings_segments_and_tabs_animate_smoothly() {
         HoverTarget::Currency,
         HoverTarget::AutoCapture,
         HoverTarget::Verbose,
-        HoverTarget::Minimal,
         HoverTarget::Update,
         HoverTarget::Quit,
         HoverTarget::AddModel,
@@ -1539,7 +1542,7 @@ fn minimal_view_round_trips_without_changing_counters_or_hover_details() {
     draft.screen = Screen::Sidebar;
     let mut a = Anim::at_dot();
     a.sync(&draft);
-    assert_eq!(a.minimal_t.value, 0.);
+    assert_eq!(a.seg_pos[5].value, 0.);
     draft.db.settings.minimal = true;
     a.sync(&draft);
     for _ in 0..180 {
@@ -1548,7 +1551,7 @@ fn minimal_view_round_trips_without_changing_counters_or_hover_details() {
         }
     }
     assert!(a.is_idle());
-    assert_eq!(a.minimal_t.value, 1.);
+    assert_eq!(a.seg_pos[5].value, 1.);
     draft.save_into(&mut db);
     let mut s = State::load(
         serde_json::from_slice(&serde_json::to_vec(&db).unwrap()).unwrap(),

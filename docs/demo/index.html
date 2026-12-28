@@ -56,20 +56,8 @@
       <a href="#t=10" data-time="10"><span>0:10</span>Inspect 30 days of token activity</a>
       <a href="#t=13" data-time="13"><span>0:13</span>Switch to Spend to see the next 30 days</a>
     </div>
-    <script>
-      const video = document.querySelector('video');
-      const start = document.querySelector('[data-time="' + Number(location.hash.slice(3)) + '"]');
-      if (location.hash.startsWith('#t=') && start) video.currentTime = Number(start.dataset.time);
-      for (const link of document.querySelectorAll('[data-time]')) {
-        link.addEventListener('click', event => {
-          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-          event.preventDefault();
-          video.currentTime = Number(link.dataset.time);
-          video.play().catch(() => {});
-          video.scrollIntoView({block: 'center'});
-        });
-      }
-    </script>
+    <script src="../chapters.js"></script>
+    <p><a href="../layouts/">Watch the three layouts and change icon colors →</a></p>
     <h2>What the numbers mean</h2>
     <p>The session is 72% used. At the recent pace, the last 28% would last about 19 minutes. The provider resets in 1 hour and 42 minutes. If your pace changes, the estimate changes too.</p>
     <p>The example records $77.63 over 30 days. Its $76.34 forecast uses completed days, including quiet ones. Actual billing depends on provider terms and your configured rates.</p>

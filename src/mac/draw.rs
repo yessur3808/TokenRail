@@ -1503,17 +1503,8 @@ impl Canvas<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn segmented(
-        &mut self,
-        r: NSRect,
-        items: &[&str],
-        pos: f64,
-        font_size: f64,
-        alpha: f64,
-        interactive: bool,
-        action: impl Fn(usize) -> Action,
-    ) {
+    // Share selection geometry between text segments and the layout previews.
+    fn segment_track(r: NSRect, count: usize, pos: f64, alpha: f64) -> (f64, f64) {
         let light = is_light();
         let radius = (r.size.height * 0.30).min(9.0);
         rounded_a(
@@ -1530,8 +1521,8 @@ impl Canvas<'_> {
             1.0,
         );
         let pad = 2.5;
-        let step = (r.size.width - pad * 2.0) / items.len() as f64;
-        let clamped_pos = pos.clamp(0.0, (items.len().saturating_sub(1)) as f64);
+        let step = (r.size.width - pad * 2.0) / count as f64;
+        let clamped_pos = pos.clamp(0.0, (count.saturating_sub(1)) as f64);
         let thumb = rect(
             r.origin.x + pad + step * clamped_pos,
             r.origin.y + pad,
@@ -1558,9 +1549,90 @@ impl Canvas<'_> {
             rounded_stroke_a(thumb, thumb_r, Color(0xffffff, 0xffffff), alpha * 0.14, 1.0);
         }
 
+        (r.origin.x + pad, step)
+    }
+
+    fn layout_picker(&mut self, r: NSRect, a: &Anim, alpha: f64, interactive: bool) {
+        let layouts = ["Detailed", "Minimal", "Compact"];
+        let pos = a.seg_pos[5].value;
+        let (start, step) = Self::segment_track(r, layouts.len(), pos, alpha);
+        let y = r.origin.y + 18.;
+        let t = a.colored_icons_t.value.clamp(0., 1.);
+        for (i, label) in layouts.iter().enumerate() {
+            let cx = start + step * (i as f64 + 0.5);
+            let active = (1. - (pos - i as f64).abs()).clamp(0., 1.);
+            let fg = lerp_color(DIM, TEXT, active);
+            let icon_x = cx - [36., 16., 0.][i];
+            // A fixed example keeps the widths comparable even with no models.
+            for dot in 0..18 {
+                let angle = std::f64::consts::TAU * dot as f64 / 18.;
+                let (sin, cos) = angle.sin_cos();
+                let (color, opacity) = if dot < 13 {
+                    (meter_color(dot as f64 / 12.), 1.)
+                } else {
+                    (DIM, 0.45)
+                };
+                circle_a(
+                    icon_x + sin * 10.,
+                    y - cos * 10.,
+                    0.95,
+                    color,
+                    alpha * opacity,
+                );
+            }
+            self.icons
+                .draw("Claude", icon_x, y, 13., alpha * (1. - t), false);
+            self.icons.draw("Claude", icon_x, y, 13., alpha * t, true);
+            if i == 0 {
+                left_a("Claude", cx - 20., y, 10., fg, alpha, 35.);
+            }
+            if i < 2 {
+                right_a(
+                    "72%",
+                    cx + if i == 0 { 46. } else { 26. },
+                    y,
+                    10.,
+                    fg,
+                    alpha,
+                    28.,
+                );
+            }
+            text_w(
+                label,
+                cx,
+                r.origin.y + 41.,
+                11.5,
+                if active > 0.5 { W_SEMIBOLD } else { W_MEDIUM },
+                fg,
+                alpha,
+                0.5,
+                step - 6.,
+                false,
+            );
+            if interactive {
+                self.hit(
+                    rect(start + step * i as f64, r.origin.y, step, r.size.height),
+                    Action::Select(5, i),
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn segmented(
+        &mut self,
+        r: NSRect,
+        items: &[&str],
+        pos: f64,
+        font_size: f64,
+        alpha: f64,
+        interactive: bool,
+        action: impl Fn(usize) -> Action,
+    ) {
+        let (start, step) = Self::segment_track(r, items.len(), pos, alpha);
         let cy = r.origin.y + r.size.height * 0.5;
         for (i, label) in items.iter().enumerate() {
-            let x = r.origin.x + pad + step * i as f64;
+            let x = start + step * i as f64;
             let active = (1.0 - (pos - i as f64).abs()).clamp(0.0, 1.0);
             let fg = lerp_color(DIM, TEXT, active);
             let weight = if active > 0.5 { W_SEMIBOLD } else { W_MEDIUM };
@@ -2112,77 +2184,98 @@ impl Canvas<'_> {
         match screen {
             Screen::Style => {
                 let style = prefs.appearance;
-                // Card 1: Surface & Appearance
                 card_a(
-                    rect(ox + SETTINGS_PAD, oy + 94.0, SETTINGS_CONTENT_W, 128.0),
-                    13.0,
+                    rect(ox + SETTINGS_PAD, oy + 94., SETTINGS_CONTENT_W, 130.),
+                    13.,
                     alpha,
                 );
                 text_w(
-                    "Surface",
-                    ox + 30.0,
-                    oy + 111.0,
+                    "Layout",
+                    ox + 30.,
+                    oy + 109.,
                     11.5,
                     W_MEDIUM,
                     DIM,
                     alpha,
-                    0.0,
-                    200.0,
+                    0.,
+                    200.,
                     false,
                 );
-                self.segmented(
-                    rect(ox + 28.0, oy + 123.0, 340.0, 28.0),
-                    &["Glass", "Solid"],
-                    a.seg_pos[3].value,
-                    12.0,
-                    alpha,
-                    interactive,
-                    |i| Action::Select(3, i),
+                self.layout_picker(rect(ox + 26., oy + 120., 344., 56.), a, alpha, interactive);
+                inset_line_a(ox + 30., oy + 182., 336., alpha);
+                // Keep the sample marks in sync with the switch, even on an empty rail.
+                let icons = rect(
+                    ox + ICON_STYLE_RECT.origin.x,
+                    oy + ICON_STYLE_RECT.origin.y,
+                    ICON_STYLE_RECT.size.width,
+                    ICON_STYLE_RECT.size.height,
                 );
-                inset_line_a(ox + 30.0, oy + 160.0, 336.0, alpha);
+                let cy = icons.origin.y + icons.size.height * 0.5;
+                row_hover_a(icons, 13.0, a.icons_hover.value, alpha);
                 text_w(
-                    "Appearance",
-                    ox + 30.0,
-                    oy + 174.0,
-                    11.5,
+                    "Colored model icons",
+                    ox + 30.,
+                    cy,
+                    12.5,
                     W_MEDIUM,
-                    DIM,
+                    TEXT,
                     alpha,
-                    0.0,
-                    200.0,
+                    0.,
+                    196.,
                     false,
                 );
-                self.segmented(
-                    rect(ox + 28.0, oy + 186.0, 340.0, 28.0),
-                    &["System", "Light", "Dark"],
-                    a.seg_pos[4].value,
-                    12.0,
-                    alpha,
-                    interactive,
-                    |i| Action::Select(4, i),
-                );
+                let t = a.colored_icons_t.value.clamp(0., 1.);
+                for (i, name) in ["Claude", "OpenAI", "Gemini"].iter().enumerate() {
+                    let x = ox + 254. + i as f64 * 26.;
+                    self.icons.draw(name, x, cy, 18., alpha * (1. - t), false);
+                    self.icons.draw(name, x, cy, 18., alpha * t, true);
+                }
+                toggle_switch(ox + 332., cy - 10., t, alpha);
+                if interactive {
+                    self.hit(icons, Action::ColoredIcons);
+                }
 
-                // Card 2: Glass tuning sliders
                 card_a(
-                    rect(ox + SETTINGS_PAD, oy + 232.0, SETTINGS_CONTENT_W, 116.0),
-                    13.0,
+                    rect(ox + SETTINGS_PAD, oy + 234., SETTINGS_CONTENT_W, 166.),
+                    13.,
                     alpha,
                 );
-                for (idx, (slider, title, value, y)) in [
+                for (label, options, row, cy) in [
+                    ("Appearance", &["System", "Light", "Dark"][..], 4, 255.),
+                    ("Surface", &["Glass", "Solid"][..], 3, 289.),
+                ] {
+                    text_w(
+                        label,
+                        ox + 30.,
+                        oy + cy,
+                        12.5,
+                        W_MEDIUM,
+                        TEXT,
+                        alpha,
+                        0.,
+                        94.,
+                        false,
+                    );
+                    self.segmented(
+                        rect(ox + 126., oy + cy - 13., 242., 26.),
+                        options,
+                        a.seg_pos[row].value,
+                        11.5,
+                        alpha,
+                        interactive,
+                        |i| Action::Select(row, i),
+                    );
+                }
+                inset_line_a(ox + 30., oy + 310., 336., alpha);
+                for (slider, title, value, y) in [
                     (
                         Slider::Transparency,
                         "Transparency",
                         style.transparency,
-                        248.0,
+                        325.,
                     ),
-                    (Slider::Blur, "Glass blur", style.blur, 306.0),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    if idx == 1 {
-                        inset_line_a(ox + 30.0, oy + 290.0, 336.0, alpha);
-                    }
+                    (Slider::Blur, "Glass blur", style.blur, 367.),
+                ] {
                     let value = value.min(slider.limit());
                     let f = f64::from(value) / f64::from(slider.limit());
                     let opacity = if style.glass { alpha } else { alpha * 0.40 };
@@ -2219,7 +2312,7 @@ impl Canvas<'_> {
                         true,
                     );
                     let x = ox + Slider::INSET;
-                    let cy = oy + y + 24.0;
+                    let cy = oy + y + 19.0;
                     rounded_a(
                         rect(x, cy - 2.5, Slider::LENGTH, 5.0),
                         2.5,
@@ -2266,12 +2359,12 @@ impl Canvas<'_> {
                 } else if !style.glass {
                     "Switch to Glass to adjust transparency and blur."
                 } else {
-                    "Applies live to the orb, rail, detail cards and settings."
+                    "Glass applies to the orb, rail, cards and settings."
                 };
                 text_w(
                     hint,
                     ox + anim::SETTINGS_WIDTH * 0.5,
-                    oy + 362.0,
+                    oy + 413.0,
                     11.5,
                     W_REGULAR,
                     DIM,
@@ -2281,38 +2374,6 @@ impl Canvas<'_> {
                     false,
                 );
 
-                // Keep the sample marks in sync with the switch, even on an empty rail.
-                let icons = rect(
-                    ox + ICON_STYLE_RECT.origin.x,
-                    oy + ICON_STYLE_RECT.origin.y,
-                    ICON_STYLE_RECT.size.width,
-                    ICON_STYLE_RECT.size.height,
-                );
-                let cy = icons.origin.y + icons.size.height * 0.5;
-                card_a(icons, 13.0, alpha);
-                row_hover_a(icons, 13.0, a.icons_hover.value, alpha);
-                text_w(
-                    "Colored model icons",
-                    ox + 30.,
-                    cy,
-                    12.5,
-                    W_MEDIUM,
-                    TEXT,
-                    alpha,
-                    0.,
-                    196.,
-                    false,
-                );
-                let t = a.colored_icons_t.value.clamp(0., 1.);
-                for (i, name) in ["Claude", "OpenAI", "Gemini"].iter().enumerate() {
-                    let x = ox + 254. + i as f64 * 26.;
-                    self.icons.draw(name, x, cy, 18., alpha * (1. - t), false);
-                    self.icons.draw(name, x, cy, 18., alpha * t, true);
-                }
-                toggle_switch(ox + 332., cy - 10., t, alpha);
-                if interactive {
-                    self.hit(icons, Action::ColoredIcons);
-                }
                 // A save error takes the place of Restore defaults.
                 if !s.error.is_empty() {
                     return;
@@ -2398,18 +2459,18 @@ impl Canvas<'_> {
                     |i| Action::Select(2, i),
                 );
 
-                // Card 2: Layout, Data & Currency (5 clean rows)
+                // Card 2: Data and currency
                 card_a(
                     rect(
                         ox + SETTINGS_PAD,
                         oy + PREF_CARD_Y,
                         SETTINGS_CONTENT_W,
-                        PREF_ROW_H * 5.0,
+                        PREF_ROW_H * 4.0,
                     ),
                     13.0,
                     alpha,
                 );
-                for row in 1..5 {
+                for row in 1..4 {
                     inset_line_a(
                         ox + 30.0,
                         oy + PREF_CARD_Y + row as f64 * PREF_ROW_H,
@@ -2439,26 +2500,9 @@ impl Canvas<'_> {
                     "Claude, Codex, Gemini, OpenCode…".to_string()
                 };
 
-                let row_y = oy + pref_row_rect(0).origin.y + PREF_ROW_H * 0.5;
-                left_a("Layout", ox + 30., row_y, 12.5, TEXT, alpha, 74.);
-                self.segmented(
-                    rect(ox + 110., row_y - 14., 259., 28.),
-                    &["Detailed", "Minimal", "Compact"],
-                    if !prefs.minimal {
-                        0.
-                    } else if prefs.compact {
-                        2.
-                    } else {
-                        1.
-                    },
-                    11.5,
-                    alpha,
-                    interactive,
-                    |i| Action::Select(5, i),
-                );
                 for (row_idx, title, hint, hover, t, action) in [
                     (
-                        1,
+                        0,
                         "Hover details",
                         "Token breakdown & 7-day trend",
                         a.verbose_hover.value,
@@ -2466,7 +2510,7 @@ impl Canvas<'_> {
                         Action::Verbose,
                     ),
                     (
-                        3,
+                        2,
                         "Auto-capture",
                         capture_hint.as_str(),
                         a.capture_hover.value,
@@ -2519,9 +2563,9 @@ impl Canvas<'_> {
                     }
                 }
 
-                // Row 2: Usage source with inline Live | Manual segmented pill
+                // Row 1: Usage source with inline Live | Manual segmented pill
                 {
-                    let r = pref_row_rect(2);
+                    let r = pref_row_rect(1);
                     let cy = oy + r.origin.y + r.size.height * 0.5;
                     text_w(
                         "Usage source",
@@ -2562,9 +2606,9 @@ impl Canvas<'_> {
                     );
                 }
 
-                // Row 4: Currency picker dropdown pill
+                // Row 3: Currency picker dropdown pill
                 {
-                    let r = pref_row_rect(4);
+                    let r = pref_row_rect(3);
                     let area = rect(
                         ox + r.origin.x,
                         oy + r.origin.y,

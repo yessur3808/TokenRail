@@ -1,11 +1,11 @@
 <div align="center">
   <img src="icons/TokenRail.svg" width="76" alt="">
   <h1>TokenRail</h1>
-  <p><strong>Will you hit your AI limit before it resets?</strong></p>
-  <p>Keep Claude Code, Codex and Gemini CLI token counts and costs at the edge of your desktop.</p>
-  <p><a href="https://yessur3808.github.io/TokenRail/#live"><strong>Try the interactive demo</strong></a> &nbsp; · &nbsp; <a href="https://yessur3808.github.io/TokenRail/download/"><strong>Download TokenRail</strong></a> &nbsp; · &nbsp; <a href="#install">Install</a> &nbsp; · &nbsp; <a href="#connect-a-model">Connect a model</a></p>
-  <a href="https://yessur3808.github.io/TokenRail/demo/"><img src="docs/assets/tokenrail.jpg" width="960" alt="TokenRail Mac preview. Five models show a mix of account percentages, new tokens and daily caps."></a>
-  <p><a href="https://yessur3808.github.io/TokenRail/demo/">Watch the 20-second Mac preview</a> · <a href="https://yessur3808.github.io/TokenRail/providers/">Check compatibility</a> · <a href="https://yessur3808.github.io/TokenRail/press/">Press kit</a></p>
+  <p><strong>Track AI tokens, costs and limits at the edge of your desktop.</strong></p>
+  <p>See what Claude Code, Codex and Gemini CLI used today. Hover over a model for the breakdown.</p>
+  <p><a href="https://yessur3808.github.io/TokenRail/download/"><strong>Download TokenRail</strong></a> · <a href="https://yessur3808.github.io/TokenRail/#live"><strong>Try the live demo</strong></a> · <a href="#install">Install</a> · <a href="#connect-a-model">Connect a model</a></p>
+  <a href="https://yessur3808.github.io/TokenRail/layouts/"><img src="docs/assets/layout-comparison.jpg" width="960" alt="Mac source preview with sample data. Detailed shows model names and sources, Minimal pairs icons with values, and Compact reveals numbers on hover."></a>
+  <p><a href="https://yessur3808.github.io/TokenRail/layouts/">Watch all three layouts in 20 seconds</a> · <a href="https://yessur3808.github.io/TokenRail/demo/">See quota forecasts</a> · <a href="https://yessur3808.github.io/TokenRail/providers/">Check compatibility</a> · <a href="https://yessur3808.github.io/TokenRail/press/">Press kit</a></p>
 </div>
 
 ## Choose your build
@@ -14,10 +14,14 @@
 | --- | --- | --- |
 | macOS 13+ | [Universal ZIP](https://github.com/yessur3808/TokenRail/releases/latest/download/TokenRail-macOS.zip) · [Homebrew](#homebrew-on-macos) | Stable v0.8.0 for Intel and Apple silicon. Local tokens, costs and budgets. |
 | Ubuntu 24.04 LTS | [AMD64 or ARM64](https://yessur3808.github.io/TokenRail/ubuntu/) | Stable v0.8.0. Edge panel on X11, draggable panel on Wayland. |
-| Mac and Ubuntu preview | [Build from main](#build-from-source) | Adaptive orb, shared quotas, forecasts, history, alerts and desktop controls. |
+| Mac and Ubuntu preview | [Build from main](#build-from-source) | Three layouts, optional colored icons, shared quotas, forecasts, history and alerts. |
 | Windows 11 preview | [x64 or ARM64 instructions](windows/README.md) | Separate tray app for local Claude Code and Codex activity. |
 
-**The film and live demo use sample data from the Mac preview.** In the example, a Claude Code session is 72% used. At the recent pace, it would fill in about 19 minutes. The provider’s reset is still 1 hour and 42 minutes away. [Try exhausting the session](https://yessur3808.github.io/TokenRail/#live) and watch the quota reset while today’s tokens stay put.
+**The screenshots and videos show the Mac source preview with sample data.** To switch layouts in that build, open **Settings → Style → Layout**. [Compare the three views](#layout-and-desktop-controls).
+
+### Will the quota last until reset?
+
+In the [interactive demo](https://yessur3808.github.io/TokenRail/#live), Claude Code has used 72% of its session quota. At the recent pace, it would fill in about 19 minutes. The provider resets in 1 hour and 42 minutes. Try exhausting the session and watch the quota reset while today’s token count stays put.
 
 <p align="center">
   <a href="https://yessur3808.github.io/TokenRail/demo/#t=5.5"><img width="49%" alt="Mac preview showing a limit estimate beside the session reset" src="docs/assets/countdown.jpg"></a>
@@ -117,7 +121,7 @@ The source build uses the labels below. In v0.8.0, **Rail** is called **Sidebar*
 | **Rail** | Choose **% or tokens**, cost or tokens. Switch between today's counts and the last 7 or 30 days. Enable **Hover details** for the breakdown. |
 | **Models** | Choose up to eight visible rail entries. Hidden models still count toward totals. |
 | **Costs** | Set a daily budget, token cap or prices per million tokens. Switch between **Overview** and **Rates**. |
-| **Style** | Choose **Glass** or **Solid** and **System**, **Light** or **Dark**. Glass starts at 55% transparency and 80% blur. macOS Reduce Transparency takes precedence. |
+| **Style** | Preview the three layouts, switch icon colors and choose a surface and theme. |
 | **Desktop** | Choose order, edge and display. Set shared quota grouping, alerts, adaptive orb, shortcut and focus mode. |
 | **Insights** | Switch between tokens and spend. Select a bar for the exact date and totals. |
 
@@ -131,9 +135,19 @@ In the preview, clicking a model also refreshes it. The circular arrow refreshes
 
 ### Layout and desktop controls
 
-Choose **Settings → Rail → Layout**. **Detailed** shows names and sources. **Minimal** is the default and pairs icons with values. **Compact** shows just the icons and gradient rings. Hover for numbers or click to pin. A small badge identifies the host app, such as Cursor or Antigravity. A ring needs a known limit.
+In the **Mac source preview**, click the gear and open **Style**. Pick a layout at the top of the panel, then select **Save changes**. [Jump to the switch in the walkthrough](https://yessur3808.github.io/TokenRail/layouts/#t=8.5).
 
-Turn on **Settings → Style → Colored model icons** to distinguish providers by color. The three example icons preview your selection in the current theme. Choose **Save changes** to apply it across the rail and model settings. Plain icons are the default. The gradient rings and host badges keep their original colors.
+| Layout | What stays visible |
+| --- | --- |
+| **Detailed** | Model name, source, icon and reading. Useful when two tools run the same model. |
+| **Minimal** (default) | An icon and its reading. A small badge identifies the host app, such as Cursor or Antigravity. |
+| **Compact** | Icons and gradient rings. Hover for the numbers or click to pin the card. |
+
+A ring appears only when TokenRail knows the limit. Switching layouts keeps the same models, counters and budgets.
+
+**Colored model icons** sits just below the picker. Its preview updates as you switch between plain and colored icons. Plain icons are the default. The rings and host badges keep their colors.
+
+Choose **System**, **Light** or **Dark** and a **Glass** or **Solid** surface. Glass starts at 55% transparency and 80% blur. macOS Reduce Transparency takes precedence. **Restore defaults** returns Style to Minimal with plain icons.
 
 - Drag the orb or rail to the left, right or top edge. Top docking opens downward. Under **Desktop → Display**, choose **Main**, **Follow** for the screen under the pointer, **Fixed** for a particular monitor or **All**. Click the monitor name to cycle through connected displays.
 - **Default** keeps ledger order. **Recent** uses the latest recorded activity. **Near limit** puts the highest known percentage first. Matching account readings share a ring by default. Disable **Group shared quotas** to show separate models. Antigravity modes still share one counter per base model.
@@ -341,6 +355,6 @@ The web demo uses fictional data. Optional [website analytics](https://yessur380
 
 ## Credits
 
-The [20-second preview](https://yessur3808.github.io/TokenRail/demo/) uses [Brag](https://github.com/latent-spaces/brag), TokenRail’s AppKit renderer and orb animation, sample readings and the original instrumental generated by Sound.
+The [layout](https://yessur3808.github.io/TokenRail/layouts/) and [quota](https://yessur3808.github.io/TokenRail/demo/) walkthroughs use [Brag](https://github.com/latent-spaces/brag), TokenRail’s AppKit renderer and orb animation, sample readings and the original instrumental generated by Sound.
 
 Provider marks come from [Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0, with fixed sizing and optional theme-aware colors. The Antigravity badge keeps its original colors. See the [icon license](icons/LICENSE). Marks belong to their respective owners.

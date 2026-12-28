@@ -242,7 +242,7 @@ fn cost_row_y(slot: usize) -> f64 {
 }
 
 const PREF_CARD_Y: f64 = 228.0;
-const PREF_ROW_H: f64 = 38.0;
+const PREF_ROW_H: f64 = 47.5;
 fn pref_row_rect(row: usize) -> NSRect {
     rect(
         SETTINGS_PAD,
@@ -257,7 +257,7 @@ const QUIT_BTN_RECT: NSRect = NSRect::new(NSPoint::new(294.0, 426.0), NSSize::ne
 const ADD_BTN_MODELS: NSRect = NSRect::new(NSPoint::new(308.0, 96.0), NSSize::new(72.0, 26.0));
 const ADD_BTN_COSTS: NSRect = NSRect::new(NSPoint::new(284.0, 95.0), NSSize::new(96.0, 28.0));
 const ICON_STYLE_RECT: NSRect = NSRect::new(
-    NSPoint::new(SETTINGS_PAD, 376.0),
+    NSPoint::new(SETTINGS_PAD, 182.0),
     NSSize::new(SETTINGS_CONTENT_W, 42.0),
 );
 const RESET_STYLE_RECT: NSRect = NSRect::new(NSPoint::new(122.0, 426.0), NSSize::new(152.0, 30.0));
@@ -823,12 +823,10 @@ impl Rail {
                         new_hover_target = HoverTarget::Tab(idx);
                     } else if s.screen == Screen::Sidebar {
                         if contains(pref_row_rect(0), lx, ly) {
-                            new_hover_target = HoverTarget::Minimal;
-                        } else if contains(pref_row_rect(1), lx, ly) {
                             new_hover_target = HoverTarget::Verbose;
-                        } else if contains(pref_row_rect(3), lx, ly) {
+                        } else if contains(pref_row_rect(2), lx, ly) {
                             new_hover_target = HoverTarget::AutoCapture;
-                        } else if contains(pref_row_rect(4), lx, ly) {
+                        } else if contains(pref_row_rect(3), lx, ly) {
                             new_hover_target = HoverTarget::Currency;
                         } else if s.error.is_empty() && contains(UPDATE_PILL_RECT, lx, ly) {
                             new_hover_target = HoverTarget::Update;
@@ -1402,7 +1400,13 @@ impl Rail {
                 }
             }
             Action::Slide(_) => return,
-            Action::ResetStyle => s.db.settings.appearance = Default::default(),
+            Action::ResetStyle => {
+                let defaults = Settings::default();
+                let prefs = &mut s.db.settings;
+                prefs.appearance = defaults.appearance;
+                prefs.minimal = defaults.minimal;
+                prefs.compact = defaults.compact;
+            }
             Action::ColoredIcons => s.db.settings.appearance.colored_icons ^= true,
             Action::SetDetail(detail) => s.detail = detail,
             Action::Edit(i) => {

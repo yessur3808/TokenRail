@@ -218,7 +218,6 @@ pub enum HoverTarget {
     Currency,
     AutoCapture,
     Verbose,
-    Minimal,
     Update,
     Quit,
     AddModel,
@@ -259,12 +258,11 @@ pub struct Anim {
     pub settings_slide_dir: f64,
     pub tab_pos: Spring,
     pub edit_mode_t: Spring, // 0 = settings tabs, 1 = Edit
-    pub seg_pos: [Spring; 5],
+    pub seg_pos: [Spring; 6],
     pub detail_t: Spring,
     pub auto_capture_t: Spring,
     pub verbose_t: Spring,
     pub colored_icons_t: Spring,
-    pub minimal_t: Spring,
 
     // Costs page transition
     pub page_swap: Spring,
@@ -288,7 +286,6 @@ pub struct Anim {
     pub currency_hover: Spring,
     pub capture_hover: Spring,
     pub verbose_hover: Spring,
-    pub minimal_hover: Spring,
     pub update_hover: Spring,
     pub quit_hover: Spring,
     pub add_hover: Spring,
@@ -336,12 +333,11 @@ impl Anim {
             settings_slide_dir: 1.0,
             tab_pos: Spring::new(0.0, 0.30, 0.94, 0.0012),
             edit_mode_t: Spring::new(0.0, 0.28, 1.0, 0.0012),
-            seg_pos: [Spring::new(0.0, 0.30, 0.94, 0.0012); 5],
+            seg_pos: [Spring::new(0.0, 0.30, 0.94, 0.0012); 6],
             detail_t: Spring::new(0.0, 0.30, 0.94, 0.0012),
             auto_capture_t: Spring::new(0.0, 0.26, 0.94, 0.0015),
             verbose_t: Spring::new(0.0, 0.26, 0.94, 0.0015),
             colored_icons_t: Spring::new(0.0, 0.26, 1.0, 0.0015),
-            minimal_t: Spring::new(0.0, 0.26, 0.94, 0.0015),
             page_swap: Spring::new(1.0, 0.28, 1.0, 0.0012),
             page_dir: 1.0,
             last_costs_page: 0,
@@ -359,7 +355,6 @@ impl Anim {
             currency_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
             capture_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
             verbose_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
-            minimal_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
             update_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
             quit_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
             add_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
@@ -398,8 +393,6 @@ impl Anim {
             .set_target(hit(target == HoverTarget::AutoCapture), 0.20, 1.0);
         self.verbose_hover
             .set_target(hit(target == HoverTarget::Verbose), 0.20, 1.0);
-        self.minimal_hover
-            .set_target(hit(target == HoverTarget::Minimal), 0.20, 1.0);
         self.update_hover
             .set_target(hit(target == HoverTarget::Update), 0.20, 1.0);
         self.quit_hover
@@ -560,6 +553,13 @@ impl Anim {
                 crate::model::Tint::Light => 1.0,
                 crate::model::Tint::Dark => 2.0,
             },
+            if !prefs.minimal {
+                0.0
+            } else if prefs.compact {
+                2.0
+            } else {
+                1.0
+            },
         ];
         let tab_index = |sc: Screen| match sc {
             Screen::Sidebar => Some(0.0),
@@ -596,7 +596,6 @@ impl Anim {
                 self.auto_capture_t
                     .snap(if prefs.auto_capture { 1.0 } else { 0.0 });
                 self.verbose_t.snap(if prefs.verbose { 1.0 } else { 0.0 });
-                self.minimal_t.snap(if prefs.minimal { 1.0 } else { 0.0 });
             } else {
                 if self.settings_curr != screen {
                     let rank = |sc: Screen| match sc {
@@ -642,8 +641,6 @@ impl Anim {
                 );
                 self.verbose_t
                     .set_target(if prefs.verbose { 1.0 } else { 0.0 }, 0.26, 0.94);
-                self.minimal_t
-                    .set_target(if prefs.minimal { 1.0 } else { 0.0 }, 0.26, 0.94);
             }
         }
 
@@ -730,7 +727,6 @@ impl Anim {
         active |= self.auto_capture_t.step(dt);
         active |= self.verbose_t.step(dt);
         active |= self.colored_icons_t.step(dt);
-        active |= self.minimal_t.step(dt);
         active |= self.page_swap.step(dt);
         for i in 0..MAX_RAIL {
             active |= self.ring_frac[i].step(dt);
@@ -758,7 +754,6 @@ impl Anim {
         active |= self.currency_hover.step(dt);
         active |= self.capture_hover.step(dt);
         active |= self.verbose_hover.step(dt);
-        active |= self.minimal_hover.step(dt);
         active |= self.update_hover.step(dt);
         active |= self.quit_hover.step(dt);
         active |= self.add_hover.step(dt);
@@ -801,7 +796,6 @@ impl Anim {
             && self.auto_capture_t.is_settled()
             && self.verbose_t.is_settled()
             && self.colored_icons_t.is_settled()
-            && self.minimal_t.is_settled()
             && self.page_swap.is_settled()
             && self.ring_frac.iter().all(Spring::is_settled)
             && self.slot_hover.iter().all(Spring::is_settled)
@@ -820,7 +814,6 @@ impl Anim {
             && self.currency_hover.is_settled()
             && self.capture_hover.is_settled()
             && self.verbose_hover.is_settled()
-            && self.minimal_hover.is_settled()
             && self.update_hover.is_settled()
             && self.quit_hover.is_settled()
             && self.add_hover.is_settled()

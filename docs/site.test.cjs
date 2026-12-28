@@ -87,6 +87,18 @@ async function checkTracking(browser) {
   assert.deepEqual(events.filter(row => row[0]==='event').map(x=>x[1]),[
     'demo_scenario','brew_copy','walkthrough_start','walkthrough_complete','download_click']);
   assert.equal(events.at(-1)[2].file_name,'TokenRail-macOS.zip');
+  await page.goto(origin+'layouts/');
+  await page.evaluate(() => {
+    const video = document.querySelector('video');
+    video.play = () => Promise.resolve();
+    document.querySelector('[data-time="8.5"]').click();
+    video.dispatchEvent(new Event('playing'));
+    video.dispatchEvent(new Event('ended'));
+  });
+  const filmEvents = (await commands()).filter(row => row[0] === 'event');
+  assert.deepEqual(filmEvents.map(row => [row[1], row[2].film]), [
+    ['walkthrough_select','layouts'], ['walkthrough_start','layouts'], ['walkthrough_complete','layouts']]);
+  assert.equal(filmEvents[0][2].chapter, '8.5');
   await page.goto(origin+'download/');
   await page.evaluate(() => {
     document.addEventListener('click', e => e.preventDefault());
@@ -96,7 +108,7 @@ async function checkTracking(browser) {
     ['TokenRail-ubuntu-amd64.deb','TokenRail-ubuntu-arm64.deb']);
   await page.locator('footer button').click();
   await Promise.all([page.waitForEvent('load'), page.locator('[data-allow=no]').click()]);
-  assert.equal(loads,2);
+  assert.equal(loads,3); // One load per consented page (home, layouts and downloads).
   assert.equal(await page.evaluate(()=>typeof window.dataLayer),'undefined');
   await page.addInitScript(()=>Object.defineProperty(navigator,'globalPrivacyControl',{value:true}));
   await page.reload();
@@ -134,6 +146,17 @@ async function main() {
         : [{assets}, ...Array(99).fill({assets: []})]});
     });
     await checkPages(page);
+    for (const [path, chapter] of [['demo', 5.5], ['layouts', 8.5]]) {
+      await page.goto(new URL(path + '/index.html#t=' + chapter, home).href);
+      const video = page.locator('video');
+      assert.equal(await video.evaluate(el => el.currentTime), chapter);
+      await page.locator('[data-time="2.5"]').click();
+      await page.waitForFunction(() => {
+        const player = document.querySelector('video');
+        return !player.paused && player.currentTime > 2.5 && player.currentTime < 5;
+      });
+      await video.evaluate(el => el.pause());
+    }
     await checkTracking(browser);
     await page.clock.install();
     await page.goto(home);

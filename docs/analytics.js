@@ -106,6 +106,7 @@
   if (saved === 'yes') enable();
   else clearCookies();
 
+  const film = document.querySelector('video')?.dataset.film || 'quotas';
   document.addEventListener('click', event => {
     const el = event.target.closest('a,button');
     if (!el || !enabled) return;
@@ -114,7 +115,7 @@
     } else if (el.matches('#rows button, #settings, #replay, #refresh, #tint')) {
       record('demo_interaction', {control: el.id || 'model'});
     } else if (el.matches('[data-time]')) {
-      record('walkthrough_select', {chapter: el.dataset.time});
+      record('walkthrough_select', {film, chapter: el.dataset.time});
     } else if (el.matches('a[href]')) {
       const url = new URL(el.href);
       const file = url.pathname.split('/').pop();
@@ -130,7 +131,7 @@
   });
   document.addEventListener('tokenrail:brew_copy', () => record('brew_copy'));
   for (const video of document.querySelectorAll('video')) {
-    video.addEventListener('playing', () => record('walkthrough_start'), {once:true});
-    video.addEventListener('ended', () => record('walkthrough_complete'));
+    video.addEventListener('playing', () => record('walkthrough_start', {film}), {once:true});
+    video.addEventListener('ended', () => record('walkthrough_complete', {film}));
   }
 })();
