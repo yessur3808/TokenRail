@@ -1,4 +1,4 @@
-use crate::model::{AccountWindow, Store};
+use crate::model::{AccountWindow, AutoPrice, Store};
 use serde::Deserialize;
 use std::{
     fs::{self, File},
@@ -52,6 +52,68 @@ pub fn directory() -> PathBuf {
         })
 }
 
+const PRICE_MAX_AGE: i64 = 7 * 86400;
+
+#[derive(Deserialize)]
+struct Catalog {
+    checked: i64,
+    fx_checked: i64,
+    fx: std::collections::HashMap<String, f64>,
+    models: std::collections::HashMap<String, serde_json::Value>,
+}
+#[derive(Deserialize)]
+struct Quote {
+    base: [Option<f64>; 4],
+    adjustments: std::collections::BTreeMap<i32, f64>,
+}
+
+fn load_prices(dir: &Path, db: &mut Store, now: i64) -> Option<()> {
+    let table: Catalog = serde_json::from_slice(&fs::read(dir.join("pricing.json")).ok()?).ok()?;
+    let currency = db.settings.currency().code();
+    let fresh = |stamp: i64| stamp <= now && stamp > now - PRICE_MAX_AGE;
+    if !fresh(table.checked) || (currency != "USD" && !fresh(table.fx_checked)) {
+        return None;
+    }
+    let fx = *table.fx.get(currency)?;
+    if !(0.0..=1e6).contains(&fx) || fx == 0. || (currency == "USD" && fx != 1.) {
+        return None;
+    }
+    for m in &mut db.live {
+        let Some(value) = table.models.get(&m.name) else {
+            continue;
+        };
+        let Ok(mut row) = Quote::deserialize(value) else {
+            continue;
+        };
+        let rates = row.base.map(|n| n.unwrap_or_default() * fx);
+        if rates[0] == 0.
+            || rates[1] == 0.
+            || !rates.iter().all(|v| (0.0..=1e12).contains(v))
+            || row
+                .adjustments
+                .values()
+                .any(|v| !(0.0..=1e12).contains(&(v * fx)))
+        {
+            continue;
+        }
+        for v in row.adjustments.values_mut() {
+            *v *= fx;
+        }
+        m.auto_price = Some(AutoPrice {
+            rates,
+            adjustments: row.adjustments,
+            checked: table.checked,
+            expires: (if currency == "USD" {
+                table.checked
+            } else {
+                table.checked.min(table.fx_checked)
+            }) + PRICE_MAX_AGE,
+            known: row.base.map(|v| v.is_some()),
+        });
+    }
+    Some(())
+}
+
 pub fn read(dir: &Path) -> Result<Store, String> {
     match fs::read(dir.join("usage.json")) {
         Ok(data) => {
@@ -83,10 +145,13 @@ pub fn read(dir: &Path) -> Result<Store, String> {
                         q.fetched_at = modified.unwrap_or_default();
                     }
                     q.weekly = q.weekly.filter(|w| (0.0..=1.0).contains(w));
+                    m.snapshot_quota =
+                        value.get("source").and_then(|v| v.as_str()) == Some("snapshot");
                     m.account = q.fresh(now).then_some(q);
                     m.last_account = q.retain_as_history(now).then_some(q);
                 }
             }
+            load_prices(dir, &mut db, now);
             db.limit_rail();
             Ok(db)
         }
@@ -137,6 +202,76 @@ pub fn update(
 mod tests {
     use super::*;
     use crate::{model::Model, usage::Usage};
+
+    #[test]
+    fn sidecar_estimates_respect_currency_age_and_explicit_charges() {
+        use crate::model::{Currency, Period};
+        let dir = std::env::temp_dir().join(format!("tokenrail-rates-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name = "Codex · test";
+        let day = today();
+        let stamp = now();
+        let path = dir.join("pricing.json");
+        let mut catalog = serde_json::json!({
+            "checked": stamp, "fx_checked":stamp, "fx": {"HKD": 7.8, "USD":1.0},
+            "models":{ (name):{"base":[2.,10.,0.,null],"adjustments":{(day.to_string()):0.5}}}
+        });
+        let save = |value: &serde_json::Value| fs::write(&path, value.to_string()).unwrap();
+        save(&catalog);
+        update(&dir, |db| {
+            db.settings.set_currency(Currency::Hkd);
+            let mut m = Model::new(name.into());
+            m.token_cap = 0;
+            m.days.insert(
+                day,
+                Usage {
+                    input: 1_000_000,
+                    cached: 500,
+                    prepaid: 123,
+                    cost: 3.,
+                    ..Usage::default()
+                },
+            );
+            db.live.push(m);
+            Ok(())
+        })
+        .unwrap();
+        let mut db = read(&dir).unwrap();
+        let m = &mut db.live[0];
+        let s = m.summary(day, Period::Today);
+        assert_eq!(s.tokens, 1_000_623);
+        assert_eq!(s.spent, 22.5);
+        assert!(s.estimated && !s.unpriced);
+        assert!(s.money_label(db.settings).starts_with("≈HK$"));
+        m.days.get_mut(&day).unwrap().write = 123;
+        assert!(
+            m.summary(day, Period::Today)
+                .money_label(db.settings)
+                .ends_with('+')
+        );
+        m.rates = [5., 0., 0., 0.];
+        let overridden = m.summary(day, Period::Today);
+        assert_eq!(overridden.spent, 8.);
+        assert!(!overridden.estimated);
+        update(&dir, |_| Ok(())).unwrap();
+        let ledger = fs::read_to_string(dir.join("usage.json")).unwrap();
+        assert!(!ledger.contains("auto_price"));
+        for (field, bad) in [
+            ("fx_checked", serde_json::json!(stamp - PRICE_MAX_AGE)),
+            ("checked", serde_json::json!(stamp + 3600)),
+            ("fx", serde_json::json!({"USD":1})),
+            ("checked", serde_json::json!(stamp - PRICE_MAX_AGE)),
+        ] {
+            let valid = catalog[field].take();
+            catalog[field] = bad;
+            save(&catalog);
+            let db = read(&dir).unwrap();
+            assert!(db.live[0].quote().is_none());
+            assert_eq!(db.live[0].summary(day, Period::Today).spent, 3.);
+            catalog[field] = valid;
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn native_activity_round_trips_and_day_only_backfills_stay_historical() {

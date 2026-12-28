@@ -223,13 +223,24 @@ fn daily(s: &State) -> (Vec<Value>, String) {
     for day in s.day - 29..=s.day {
         let mut tokens = 0u64;
         let mut spent = 0.;
+        let mut estimated = false;
+        let mut unpriced = false;
         // Count each ledger entry once, including models hidden from the rail.
         for m in s.db.models() {
             let sum = m.summary(day, Period::Today);
             tokens = tokens.saturating_add(sum.tokens);
             spent += sum.spent;
+            estimated |= sum.estimated;
+            unpriced |= sum.unpriced;
         }
-        days.push(json!({"date": date(day), "tokens": tokens, "spent": spent}));
+        let mut row = json!({"date": date(day), "tokens": tokens, "spent": spent});
+        if estimated {
+            row["estimated"] = json!(true);
+        }
+        if unpriced {
+            row["unpriced"] = json!(true);
+        }
+        days.push(row);
         // Use completed days only, including idle days after the first charge.
         if day < s.day && spent > 0. {
             span = span.max(s.day - day);

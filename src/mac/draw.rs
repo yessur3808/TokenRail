@@ -1086,7 +1086,12 @@ impl Canvas<'_> {
                 };
                 left_a(&text, col, y + 108.0, 11.5, DIM, alpha, width - 36.0);
             } else if let Some(q) = summary.account {
-                let mut reset = format!("Shared · Resets {}", q.reset_label());
+                let origin = if m.snapshot_quota {
+                    "Snapshot"
+                } else {
+                    "Shared"
+                };
+                let mut reset = format!("{origin} · Resets {}", q.reset_label());
                 if prefs.verbose
                     && let Some(week) = q.weekly
                 {
@@ -1151,7 +1156,7 @@ impl Canvas<'_> {
         let spent = if token {
             exact_tokens(summary.tokens)
         } else {
-            prefs.money(summary.spent)
+            summary.money_label(prefs)
         };
         let left_value = if token && summary.cap > 0 {
             exact_tokens(summary.cap.saturating_sub(summary.tokens))
@@ -2910,7 +2915,11 @@ impl Canvas<'_> {
                     inset_line_a(ox + 30.0, oy + 137.0, 336.0, alpha);
                 }
                 text_w(
-                    "Rates per 1M tokens",
+                    if safe_index.is_some_and(|i| s.db.models()[i].quote().is_some()) {
+                        "API estimate · Auto rates per 1M"
+                    } else {
+                        "Rates per 1M tokens"
+                    },
                     ox + 30.0,
                     oy + layout.card2.origin.y + 13.0,
                     11.0,
@@ -3035,7 +3044,11 @@ impl Canvas<'_> {
                 }
                 if s.error.is_empty() {
                     text_w(
-                        "Set spend limit to 0 to use the daily token limit.",
+                        if safe_index.is_some_and(|i| s.db.models()[i].auto_price.is_some()) {
+                            "Edit to override prices. Set all four to 0 for auto."
+                        } else {
+                            "Set spend limit to 0 to use the daily token limit."
+                        },
                         ox + 18.0,
                         oy + layout.hint_y,
                         11.0,
@@ -3466,7 +3479,7 @@ impl Canvas<'_> {
             sparkline_bars(ox + 156.0 + row_dx, y + 6.0, m.sparkline(s.day), row_alpha);
 
             if summary_a > 0.004 {
-                let values = [sum.percent(), prefs.money(sum.spent), sum.left(prefs)];
+                let values = [sum.percent(), sum.money_label(prefs), sum.left(prefs)];
                 for (col_idx, ((value, x), w)) in
                     values.iter().zip(columns).zip(col_widths).enumerate()
                 {
@@ -3494,8 +3507,8 @@ impl Canvas<'_> {
             if detail_a > 0.004 {
                 let values = [
                     compact(sum.headline()),
-                    m.rates[0].to_string(),
-                    m.rates[1].to_string(),
+                    format!("{:.3}", m.effective_rates()[0]),
+                    format!("{:.3}", m.effective_rates()[1]),
                 ];
                 for ((value, x), w) in values.iter().zip(columns).zip(col_widths) {
                     text_w(
@@ -3752,7 +3765,7 @@ impl Canvas<'_> {
                 false,
             );
             let mixed = total.managed || token_only && money_only || models.is_empty();
-            let mut values = [total.percent(), prefs.money(total.spent), total.left(prefs)];
+            let mut values = [total.percent(), total.money_label(prefs), total.left(prefs)];
             if mixed {
                 values[0] = "—".into();
                 values[2] = "—".into();

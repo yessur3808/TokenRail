@@ -159,7 +159,7 @@ Choose **System**, **Light** or **Dark** and a **Glass** or **Solid** surface. G
 
 Hover for the reset countdown and age of a provider reading or the last recorded local activity. An expired reading can appear as cached history. Only a fresh quota, configured budget or token cap drives a percentage. TokenRail estimates time to exhaustion after at least two increases over five minutes of recent activity, when the trend points to running out before the next reset or period change. Estimates disappear after a long idle gap or a falling meter.
 
-**Insights** includes hidden models from the selected ledger. Spending uses recorded costs and your configured rates. The next 30 days use the daily average since the first charge in the history window, including idle days and excluding today. At least three completed days with costs are needed. This estimate can differ from a provider bill.
+**Insights** includes hidden models from the selected ledger. Spending uses recorded costs, your configured rates and optional API estimates. A partial forecast excludes unpriced tokens. The next 30 days use the daily average since the first charge in the history window, including idle days and excluding today. At least three completed days with costs are needed. This estimate can differ from a provider bill.
 
 **Smart notifications** are off by default. After enabling, TokenRail alerts on observed 75%, 90% and 100% crossings and observed account resets. macOS delivers these through its scripting notification service. System notification settings can suppress them. No provider request is sent for a notification.
 
@@ -179,7 +179,11 @@ Enable **Settings → Rail → Hover details** for the token breakdown on hover.
 
 ## Local sync and offline use
 
-The [optional macOS sync helper](tools/sync/README.md) requires the [0.8.1 source build](#build-from-source) or later and Python 3.14+. It reads local usage logs without Zeron. It can also request the weekly or session quota directly from a signed-in Codex CLI. When a request fails, TokenRail retries in the background. Claude Code can supply a window through its own local usage cache.
+The [optional macOS sync helper](tools/sync/README.md) requires the [current source build](#build-from-source) and Python 3.14+. It checks local logs every 30 seconds and works without Zeron. With the relevant flags, it checks signed-in Codex, Antigravity and Grok CLIs about once a minute when they supply supported limits. Failed checks retry in the background. Claude Code can supply a recent account-matched reading from its own cache.
+
+Click a model or the refresh arrow to request a new reading. The Mac also requests one on wake. Run `"$rail" sync` to request an asynchronous refresh and `"$rail" status --verbose` to inspect reading ages. An optional local quota file can supply a **Snapshot** when native readings are unavailable. Snapshots keep their original timestamps. Live percentages expire at reset or after 15 minutes, whichever comes first.
+
+Enable `--auto-pricing` in the helper to check public API prices and exchange rates daily. **≈** marks the estimated API cost of recorded tokens at current rates. A subscription bill can differ. **—** marks missing prices and **+** marks a partial total. [See setup, data sources and offline behavior](tools/sync/README.md#api-cost-estimates).
 
 In **Settings → Rail → % or tokens**, the label under each number tells you what it measures.
 
@@ -189,7 +193,7 @@ In **Settings → Rail → % or tokens**, the label under each number tells you 
 
 A dotted ring appears only when a limit is known. A **Cached** reading is historical and never fills the ring. To compare token counts across all rows, choose **Settings → Rail → Tokens**. Models with a local limit count all processed tokens, including cache reads.
 
-Antigravity shows one new-token counter per base model when quota data is unavailable. For example, Gemini Neon High and Medium share a rail row. Hover to see the breakdown. **Settings → Models** lets you include or exclude individual modes. A mode with its own budget has a separate row. Token costs and CLI output retain the original records.
+Antigravity keeps one counter per base model even when several models share an account limit. For example, Gemini Neon High and Medium share a rail row. Hover to see the breakdown. **Settings → Models** lets you include or exclude individual modes. A mode with its own budget has a separate row. Token costs and CLI output retain the original records.
 
 ## Connect a model
 
@@ -302,7 +306,7 @@ The importer uses the report’s billing dates in Unix seconds and total ACUs ac
 ## Reading the rings
 
 - **Budget** — A positive daily spend limit drives the percentage. With a zero spend limit, the daily token limit takes over. Rings fill at 100% and the percentage can go higher. TokenRail never blocks model requests.
-- **Pricing** — Select a model in **Costs** to set prices per million input, output, cache-read and cache-write tokens. Rates start at zero and apply retroactively to events without a direct cost. Use one currency throughout. The currency picker (25 currencies, including EUR, USD, GBP, HKD, SGD, EGP, JPY and more) changes labels and formatting only.
+- **Pricing** — Select a model in **Costs** to set prices per million input, output, cache-read and cache-write tokens. Manual rates override automatic estimates. Set all four to zero to use the Mac helper’s automatic prices when enabled. Rates apply retroactively to events without a direct charge. Currency changes convert automatic quotes where exchange rates are available. Manual rates, budgets and direct charges keep their numeric values.
 - **Period** — Today uses local calendar days. The last 7 or 30 days include today and multiply the daily limit by the number of days. A combined percentage is omitted when some models use money and others use tokens.
 - **Saving** — **Done** stages a row edit. **Save changes** commits the settings. Closing the editor cancels that edit. Closing the settings panel discards unsaved changes.
 
@@ -310,7 +314,7 @@ The importer uses the report’s billing dates in Unix seconds and total ACUs ac
 
 On macOS, TokenRail keeps model names, preferences, prices and daily totals in `~/Library/Application Support/TokenRail/usage.json`. It doesn’t persist prompts or completions. Each source supports up to 128 user models. Older daily entries are pruned on the next write to that model, using a 30-day window.
 
-The source build stores recent meter samples and alert thresholds under numeric keys in `insights.json` beside the ledger. Auto-capture also saves local log paths, offsets and deduplication metadata in `capture.json` in the same folder. The native AppKit panel redraws on changes. It uses local notifications for usage updates, day changes, wake and display changes. There is no continuous rendering loop or background provider polling. To check CPU time and resident memory on your own Mac, run [measure-idle.sh](measure-idle.sh) from a source checkout while the app is open.
+The source build stores recent meter samples and alert thresholds under numeric keys in `insights.json` beside the ledger. Auto-capture also saves local log paths, offsets and deduplication metadata in `capture.json` in the same folder. The native AppKit panel redraws on changes. It uses local notifications for usage updates, day changes, wake and display changes. The app redraws on demand. Background provider checks run only through the optional sync helper when configured. To check CPU time and resident memory on your own Mac, run [measure-idle.sh](measure-idle.sh) from a source checkout while the app is open.
 
 ## Troubleshooting on Mac
 
@@ -318,7 +322,7 @@ The source build stores recent meter samples and alert thresholds under numeric 
 | --- | --- |
 | No Dock icon or main window | Hover at the middle of the primary display’s right edge. TokenRail runs as an accessory. |
 | My numbers aren’t changing | Choose Live feed, save, then run `"$rail" status`. Close the settings panel to see newly arrived events. |
-| Tokens appear with zero spending | Enter the model’s rates in Costs or send an explicit charge. |
+| Tokens appear with missing prices | Check automatic pricing in the Mac helper, enter rates in Costs or send an explicit charge. |
 | The CLI says the path doesn’t exist | Check that the app is in Applications and repeat the `rail=` line in this Terminal window. |
 | The feed shows an unexpected extra model | Use exactly the same model ID for each event, or supply a consistent name after `record`. |
 

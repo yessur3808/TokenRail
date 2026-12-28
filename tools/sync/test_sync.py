@@ -260,7 +260,7 @@ class SyncTests(unittest.TestCase):
             fetched_at=now,
             valid_until=now + 900,
         )
-        new = dict(first, used=0.42, fetched_at=now + 360, valid_until=now + 1260)
+        new = dict(first, used=0.42, fetched_at=now + 120, valid_until=now + 1020)
         path = self.root / "account-usage.json"
         with (
             patch.object(
@@ -271,7 +271,7 @@ class SyncTests(unittest.TestCase):
             clock.return_value = now
             self.assertTrue(sync.update_accounts(cli="codex"))
             self.assertEqual(sync.read_json(path)[name], first)
-            clock.return_value += 299
+            clock.return_value += 59
             self.assertFalse(sync.update_accounts(cli="codex"))
             clock.return_value += 1
             self.assertTrue(sync.update_accounts(cli="codex"))

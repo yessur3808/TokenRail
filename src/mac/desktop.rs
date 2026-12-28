@@ -499,7 +499,7 @@ fn copy_snapshot(child: &Data, data: &Data, new: bool) {
         || insights_changed
         || child.last_write.get() != data.last_write.get()
         || target.day != source.day
-        || child.last_write.get() == [None; 2]
+        || child.last_write.get().iter().all(Option::is_none)
     {
         let retain = |idx: usize| {
             let old = target.db.models().get(idx)?;

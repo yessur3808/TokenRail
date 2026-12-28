@@ -114,7 +114,8 @@ impl State {
 
     pub fn rail_name(&self, index: usize) -> String {
         let m = &self.db.models()[index];
-        if self.db.settings.group_quotas
+        if m.antigravity_model().is_none()
+            && self.db.settings.group_quotas
             && let Some(provider) = m.quota_provider()
         {
             let count = self.rail_members(index).count();
@@ -220,7 +221,7 @@ impl State {
             "Cache write / 1M",
         ]
         .into_iter()
-        .zip(m.rates)
+        .zip(m.effective_rates())
         {
             fields.push((label, price.to_string()));
         }
@@ -276,8 +277,13 @@ impl State {
         if m.daily == 0. && m.token_cap == 0 && !m.imported {
             return Err("Set a spend or token limit".into());
         }
-        for rate in &mut m.rates {
+        let mut rates = [0.; 4];
+        for rate in &mut rates {
             *rate = number(false)?
+        }
+        // Opening the editor or changing only a cap must not pin today's catalog.
+        if rates != m.effective_rates() {
+            m.rates = rates;
         }
         if source == Source::Manual {
             m.days.retain(|d, _| *d > self.day - 30);
@@ -369,6 +375,49 @@ mod rail_tests {
             },
         );
         m
+    }
+
+    #[test]
+    fn saving_an_untouched_quote_keeps_rates_automatic() {
+        let mut s = State::default();
+        let mut m = imported("Codex · test", 10, 1);
+        m.auto_price = Some(AutoPrice {
+            rates: [1.25, 5., 0.1, 0.],
+            adjustments: Default::default(),
+            checked: 10,
+            expires: 100,
+            known: [true; 4],
+        });
+        s.db.live.push(m);
+        let mut fields: Vec<_> = s.editor(Some(0)).into_iter().map(|(_, v)| v).collect();
+        assert_eq!(fields[2], "1.25");
+        fields[1] = "500".into();
+        s.apply(Some(0), &fields).unwrap();
+        assert_eq!(s.db.live[0].rates, [0.; 4]);
+        fields[2] = "3".into();
+        s.apply(Some(0), &fields).unwrap();
+        assert!(s.db.live[0].quote().is_none());
+        fields[2..6].fill("0".into());
+        s.apply(Some(0), &fields).unwrap();
+        assert_eq!(s.db.live[0].effective_rates()[0], 1.25);
+    }
+
+    #[test]
+    fn antigravity_keeps_one_row_per_model_with_shared_quota() {
+        let mut s = State {
+            day: 100,
+            ..Default::default()
+        };
+        s.db.settings.group_quotas = true;
+        s.db.live = vec![
+            imported("Antigravity · gemini-neon-high", 10, 5),
+            imported("Antigravity · gemini-neon-xhigh", 20, 6),
+            imported("Antigravity · gemini-carbon", 30, 7),
+        ];
+        assert_eq!(s.rail_visible().collect::<Vec<_>>(), vec![0, 2]);
+        assert_eq!(s.rail_summary(0).input, 30);
+        assert_eq!(s.rail_summary(0).account.unwrap().used, 0.65);
+        assert!(s.rail_name(0).is_empty());
     }
 
     #[test]

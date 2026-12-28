@@ -6,8 +6,8 @@ import plistlib
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
 from importlib.util import find_spec
+from pathlib import Path
 
 os.umask(0o077)
 ROOT = Path.home() / ".local/share/tokenrail-sync"
@@ -18,6 +18,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--codex-cli", type=Path, help="Absolute path to a signed-in Codex CLI"
+    )
+    parser.add_argument("--agy-cli", type=Path, help="Absolute Antigravity CLI path")
+    parser.add_argument("--grok-cli", type=Path, help="Absolute Grok CLI path")
+    parser.add_argument(
+        "--auto-pricing",
+        action="store_true",
+        help="Refresh public API list prices and FX daily",
+    )
+    parser.add_argument(
+        "--quota-cache", type=Path, help="Optional local usage-cache.json, no journals"
     )
     parser.add_argument(
         "--include-zeron",
@@ -34,34 +44,50 @@ def main():
     plist = Path.home() / "Library/LaunchAgents" / (label + ".plist")
     target = ROOT / "sync.py"
     command = [sys.executable, "-I", str(target)]
-    if args.codex_cli:
-        if (
-            not args.codex_cli.is_absolute()
-            or not args.codex_cli.is_file()
-            or not os.access(args.codex_cli, os.X_OK)
-        ):
-            parser.error("--codex-cli must be an absolute executable file")
-        command.extend(["--codex-cli", str(args.codex_cli)])
+    bins = []
+    for name, path in (
+        ("--codex-cli", args.codex_cli),
+        ("--agy-cli", args.agy_cli),
+        ("--grok-cli", args.grok_cli),
+    ):
+        if path:
+            if (
+                not path.is_absolute()
+                or not path.is_file()
+                or not os.access(path, os.X_OK)
+            ):
+                parser.error(f"{name} must be an absolute executable file")
+            command.extend([name, str(path)])
+            bins.append(str(path.parent))
+    command.append("--auto-pricing" if args.auto_pricing else "--no-auto-pricing")
+    if args.quota_cache:
+        if not args.quota_cache.is_absolute() or not args.quota_cache.is_file():
+            parser.error("--quota-cache requires an absolute path to a local file")
+        command.extend(["--quota-cache", str(args.quota_cache)])
     if args.include_zeron:
         command.append("--include-zeron")
     env = {"HOME": str(Path.home())}
-    if args.codex_cli:
-        # npm installations launch Node through /usr/bin/env.
-        env["PATH"] = (
-            f"{args.codex_cli.parent}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    if bins:
+        env["PATH"] = ":".join(
+            dict.fromkeys(
+                bins + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+            )
         )
-    config = dict(
-        Label=label,
-        ProgramArguments=command,
-        RunAtLoad=True,
-        StartInterval=30,
-        ThrottleInterval=3,
-        EnvironmentVariables=env,
-        ProcessType="Background",
-        LowPriorityIO=True,
-    )
+    config = {
+        "Label": label,
+        "ProgramArguments": command,
+        "RunAtLoad": True,
+        "StartInterval": 30,
+        "ThrottleInterval": 3,
+        "EnvironmentVariables": env,
+        "ProcessType": "Background",
+        "LowPriorityIO": True,
+    }
     plist.parent.mkdir(exist_ok=True, parents=True)
     source = Path(__file__).with_name("sync.py").read_bytes()
+    feeds = ROOT / "feeds.py"
+    new_feeds = Path(__file__).with_name("feeds.py").read_bytes()
+    old_feeds = feeds.read_bytes() if feeds.exists() else None
     old_script = target.read_bytes() if target.exists() else None
     old_plist = plist.read_bytes() if plist.exists() else None
     if old_plist:
@@ -70,7 +96,9 @@ def main():
             parser.error(f"Another installation already uses {plist}")
     loaded = (
         subprocess.run(
-            ["launchctl", "print", f"{domain}/{label}"], capture_output=True
+            ["launchctl", "print", f"{domain}/{label}"],
+            check=False,
+            capture_output=True,
         ).returncode
         == 0
     )
@@ -79,10 +107,12 @@ def main():
     if loaded:
         subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], check=True)
     try:
+        replace(feeds, new_feeds)
         replace(target, source)
         replace(plist, plistlib.dumps(config))
         subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
     except BaseException:
+        replace(feeds, old_feeds)
         replace(target, old_script)
         replace(plist, old_plist)
         if loaded:

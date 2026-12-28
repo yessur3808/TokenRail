@@ -46,7 +46,7 @@ pub fn notify() {
 }
 // The per-user job owns its interpreter, capture options and provider paths.
 // Never execute a script or read credentials from the app's data directory.
-fn request_companion_refresh() {
+pub(super) fn request_companion_refresh() {
     if std::env::var_os("TOKENRAIL_HOME").is_some() {
         return;
     }
@@ -417,7 +417,7 @@ struct Data {
     update: Arc<Mutex<UpdateState>>,
     last_capture: Cell<Option<Instant>>,
     last_click_refresh: Cell<Option<Instant>>,
-    last_write: Cell<[Option<std::time::SystemTime>; 2]>,
+    last_write: Cell<[Option<std::time::SystemTime>; 3]>,
     capture_running: Arc<AtomicBool>,
     watcher: RefCell<Option<fsevents::AgentWatcher>>,
 }
@@ -631,7 +631,8 @@ define_class!(
             let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
             let expired = state.db.live.iter().any(|m| {
                 m.account.is_some_and(|q| !q.fresh(now)) ||
-                m.last_account.is_some_and(|q| !q.retain_as_history(now))
+                m.last_account.is_some_and(|q| !q.retain_as_history(now)) ||
+                m.auto_price.as_ref().is_some_and(|p| now >= p.expires || p.checked > now)
             });
             drop(state);
             if expired || self.ivars().last_write.get() != Self::usage_modified() {
@@ -661,6 +662,10 @@ define_class!(
             }
             self.sync_watcher();
             self.trigger_capture_sync();
+            if self.ivars().desktop.is_owner()
+                && self.ivars().state.borrow().db.settings.source == Source::Live {
+                std::thread::spawn(request_companion_refresh);
+            }
             self.sync_anim_and_paint();
         }
         #[unsafe(method(pickCurrency:))]
@@ -1248,9 +1253,9 @@ impl Rail {
         });
     }
 
-    fn usage_modified() -> [Option<std::time::SystemTime>; 2] {
+    fn usage_modified() -> [Option<std::time::SystemTime>; 3] {
         let dir = directory();
-        ["usage.json", "account-usage.json"].map(|name| {
+        ["usage.json", "account-usage.json", "pricing.json"].map(|name| {
             std::fs::metadata(dir.join(name))
                 .and_then(|m| m.modified())
                 .ok()

@@ -57,9 +57,10 @@
         <tr><th scope="row">OpenCode</th><td>SQLite or legacy messages</td><td>Local counts from available messages.</td></tr>
         <tr><th scope="row">Cline, Roo Code, Kilo Code</th><td>Extension task files</td><td>Local counts for supported editor profiles.</td></tr>
         <tr><th scope="row">Pi</th><td>Agent sessions</td><td>Local counts from completed turns.</td></tr>
-        <tr><th scope="row">Cursor</th><td>Mac helper · IDE database or local runs</td><td>Counts depend on recorded usage. The demo’s account percentage is illustrative.</td></tr>
-        <tr><th scope="row">Antigravity</th><td>Mac helper · transcripts</td><td>Modes can share a row. Inspect the breakdown or set a separate budget.</td></tr>
-        <tr><th scope="row">Grok, Copilot, Devin CLI</th><td>Mac helper · local usage records</td><td>Coverage depends on local sessions. Cloud-only activity may be missing.</td></tr>
+        <tr><th scope="row">Cursor</th><td>Mac helper · IDE database or local runs</td><td>Local counts. An optional recent quota snapshot can supply a shared percentage.</td></tr>
+        <tr><th scope="row">Antigravity</th><td>Mac helper · transcripts</td><td>One row per base model. Optional CLI checks can show a shared limit when the account supplies it.</td></tr>
+        <tr><th scope="row">Grok</th><td>Mac helper · local usage records</td><td>Optional CLI check or recent snapshot when a supported quota and reset are available.</td></tr>
+        <tr><th scope="row">Copilot, Devin CLI</th><td>Mac helper · local usage records</td><td>Coverage depends on local sessions. Cloud-only activity may be missing.</td></tr>
         <tr><th scope="row">Ollama, LM Studio</th><td>Discover installed models and send responses</td><td>Discovery starts at zero. Supply Ollama counters or OpenAI-compatible JSON to count tokens.</td></tr>
         <tr><th scope="row">OpenAI, DeepSeek, Kimi, llama.cpp, vLLM</th><td>Send a completed response</td><td>Use Chat Completions or Responses JSON with usage fields.</td></tr>
         <tr><th scope="row">Claude API, Gemini API</th><td>Send a completed response</td><td>Use Messages usage or GenerateContent <code>usageMetadata</code>, including cache fields when present.</td></tr>

@@ -1,6 +1,6 @@
 # Local sync for TokenRail
 
-The optional macOS helper imports usage from local files and can refresh Codex limits through a signed-in Codex CLI. It works independently of Zeron. Use TokenRail 0.8.1 or later and Python 3.14+ with the standard library Zstandard module.
+The optional macOS helper imports local usage logs every 30 seconds. It works offline and independently of Zeron. Use the current Mac source build and Python 3.14+ with the standard library Zstandard module.
 
 ## Set up
 
@@ -10,39 +10,60 @@ Quit TokenRail before the first import. From the repository root, initialize onc
 python3 -I tools/sync/sync.py --init
 ```
 
-If existing live models overlap the import, initialization stops to avoid adding history twice. Back up the ledger and reconcile those rows before retrying. When upgrading a previous helper, keep its data directory and skip initialization.
+Initialization stops if existing live models overlap the import. Back up the ledger and reconcile those rows before retrying. When upgrading, keep the helper’s data directory and skip initialization.
 
-For automatic local capture, install the per-user LaunchAgent.
+For local capture alone, install the per-user LaunchAgent.
 
 ```sh
 python3 -I tools/sync/schedule.py
 ```
 
-For direct quota refresh as well, use this version of the scheduling command. Supply the absolute path to your Codex executable if it is outside your shell's search path.
+To add provider checks and automatic API cost estimates, use the following command instead. Omit flags for tools you don’t use. Supply the absolute path to each trusted, signed-in executable if it is outside your shell’s search path.
 
 ```sh
-python3 -I tools/sync/schedule.py --codex-cli "$(command -v codex)"
+python3 -I tools/sync/schedule.py \
+  --codex-cli "$(command -v codex)" \
+  --agy-cli "$(command -v agy)" \
+  --grok-cli "$(command -v grok)" \
+  --auto-pricing
 ```
 
-The scheduler copies the importer to `~/.local/share/tokenrail-sync/sync.py` and replaces its own `local.tokenrail.sync` job. Rerun the same scheduling command after updating the helper. Open TokenRail and select **Live feed**. A one-time local check is available with `python3 -I tools/sync/sync.py --verify`. To stop scheduled imports, run `launchctl bootout "gui/$(id -u)/local.tokenrail.sync"` and move `~/Library/LaunchAgents/local.tokenrail.sync.plist` out of LaunchAgents before your next login.
+The scheduler copies `sync.py` and `feeds.py` to `~/.local/share/tokenrail-sync` and replaces its own `local.tokenrail.sync` job. Rerun the scheduling command with all desired flags after updating. Omit `--auto-pricing` to disable automatic quotes on the next pass. Open TokenRail and select **Live feed**.
 
-## Refresh on click
+## Check the latest readings
 
-Click a model or the circular arrow in Live feed to refresh the rail. The scheduled helper checks local logs and requests a new Codex window immediately when configured with `--codex-cli`, even during its usual cache or retry delay. Rapid clicks within three seconds share a refresh. An import already in progress may pick up the request on its next pass. Other providers still depend on their local records. Rerun the scheduling command above after upgrading the helper.
+Click a model or the circular arrow, or run the sync command below. The app also requests a refresh on wake. A click bypasses the provider cache and retry delay. Rapid clicks within three seconds share a refresh. The scheduled helper runs asynchronously. If it is busy, it can pick up the request on the next pass.
 
-## What happens offline
+```sh
+rail=/Applications/TokenRail.app/Contents/MacOS/tokenrail
+"$rail" sync
+"$rail" status --verbose
+```
 
-- Every 30 seconds the agent checks local session logs. It imports new records even without internet access. Supported sources include Codex, Claude Code, Cursor, Antigravity, Grok, OpenCode, Pi, Gemini CLI, Copilot and Devin CLI. Cloud-only activity and missing logs can leave gaps.
-- Codex limits come from local session events. With `--codex-cli`, the helper also requests `account/rateLimits/read` from the CLI when the last reading is absent or at least five minutes old. The CLI handles authentication. This request starts no model turn. After a failure, the next attempt is due in 60 seconds, on the next scheduled check. A fresh log event can restore a window sooner.
-- Claude Code limits depend on a recent matching usage snapshot written by Claude Code. A new session or a provider refresh can update that snapshot. The helper does not sign in or refresh Claude credentials.
-- Tokens exclude cache reads. The processed total includes them. Account windows expire after 15 minutes or at reset, whichever comes first. A failed direct refresh immediately marks the previous reading as historical. The rail switches to tokens and shows any cached reading only in details, for at most 24 hours and never past reset. A custom budget takes precedence.
-- Codex prefers the weekly limit. Claude Code prefers the session limit. Selecting a different token history period leaves those shared account windows unchanged.
-- To supplement native logs with local Zeron journals, Cursor runs and eligible quota snapshots, append `--include-zeron` to the scheduling command. Existing imported history remains in place when the option is off. Native sessions take priority over matching journal entries. The helper uses response IDs where available to avoid replaying usage.
+The local `~/.local/share/tokenrail-sync/status.json` shows the last completed scan, errors, sources, pricing coverage and retry status. Under `feeds.quota_disagreements`, a provider name means comparable live readings differed by more than a percentage point or their reset times differed by more than a minute. Native readings take priority. The helper never averages conflicting percentages.
+
+## Where the numbers come from
+
+- Local sources include Codex, Claude Code, Cursor, Antigravity, Grok, OpenCode, Pi, Gemini CLI, Copilot and Devin CLI. Cloud-only activity and missing logs can leave gaps. New tokens exclude cache reads. Processed totals include them.
+- Codex session events can supply account limits. With `--codex-cli`, the helper independently requests `account/rateLimits/read` about once a minute. The CLI handles authentication. No model turn is started. Codex prefers the weekly limit when available.
+- Claude Code can supply a recent account-matched snapshot from its own cache. It prefers the session limit. The helper does not sign in or refresh Claude credentials.
+- With `--agy-cli` or `--grok-cli`, the helper tries `usage --json` for imported models. It needs a supported quota and future reset. Antigravity uses the fuller of its recognized five-hour and weekly windows for a model family. Gemini reasoning modes share a base-model row. Some CLI versions and plans provide no machine-readable quota.
+- Successful CLI checks are due again after 60 seconds. Codex retries after one minute. Other CLI checks back off to five minutes on repeated failures. Local imports continue offline.
+- An optional `--quota-cache /absolute/path/to/usage-cache.json` reads only quota snapshots in the local Zeron cache format. It accepts a single matching account per provider for Codex, Claude Code, Cursor or Grok. **Snapshot** identifies a fallback. A second option, `--include-zeron`, also enables local Zeron journals and Cursor runs. Both are off by default. Native sessions take priority over matching journal entries. Existing imported history remains in place when the option is off.
+- Live percentages expire at reset or after 15 minutes, whichever comes first. Failed CLI reads move previous values to history. Without an eligible fallback, the rail shows local tokens. Historical values retain the original timestamp for up to 24 hours and disappear at reset. A custom limit takes precedence.
+
+## API cost estimates
+
+With `--auto-pricing`, the helper downloads the [Models.dev catalog](https://models.dev/) and [Frankfurter USD exchange rates](https://frankfurter.dev/) daily. It requests the same public files for every installation. No account details, model IDs, prompts or counters are sent to these services. Failed requests retry after five minutes. Quotes expire after seven days without a successful check. USD estimates work independently of the exchange-rate feed.
+
+TokenRail matches provider and model IDs, applies available cache rates and calculates long-context adjustments per recorded request. An **≈** amount estimates what those tokens would cost at current API prices. It can differ from an invoice, subscription, negotiated price or past rate. **—** means no price for recorded usage. **+** marks a subtotal with unpriced tokens. A recorded charge covers its own event. A manual rate overrides automatic pricing for that model. Set all four rates to zero to resume automatic pricing. Automatic quotes convert to the selected currency. Manually entered charges, budgets and rates keep their numeric values.
 
 ## Files and capture
 
-The script reads local session files, which can contain conversation text. It stores counters, model labels, hashed identifiers, scan offsets, sync state and a backup of the original ledger under `~/.local/share/tokenrail-sync`. It updates `usage.json` and writes filtered account windows to `account-usage.json` in `~/Library/Application Support/TokenRail`. Keep these files private.
+The helper reads local session files, which can contain conversation text. It stores counters, model labels, hashed identifiers, scan offsets, sync state, optional price catalogs and a backup of the original ledger under `~/.local/share/tokenrail-sync`. It updates `usage.json`, writes filtered account windows to `account-usage.json` and optionally writes `pricing.json` in `~/Library/Application Support/TokenRail`. Keep these files private.
 
-While the companion file exists, native capture skips the overlapping default paths for Claude Code, Codex, Gemini CLI, Pi and the local OpenCode database. Other native roots remain available. To switch back, stop any scheduled helper, quit TokenRail and move the companion file out of the app data folder. Native capture can reimport historical records, so back up and reconcile overlapping rows before enabling it.
+While `account-usage.json` exists, native capture skips the overlapping default paths for Claude Code, Codex, Gemini CLI, Pi and the local OpenCode database. Other native roots remain available.
+
+To stop scheduled imports, run `launchctl bootout "gui/$(id -u)/local.tokenrail.sync"` and move `~/Library/LaunchAgents/local.tokenrail.sync.plist` out of LaunchAgents before your next login. To switch back, quit TokenRail and move `account-usage.json` and any `pricing.json` out of the app data folder. Native capture can reimport historical records. Back up and reconcile overlapping rows before enabling it.
 
 Run isolated tests from the repository root with `python3 -B -m unittest discover -s tools/sync`.

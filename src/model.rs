@@ -535,12 +535,27 @@ pub fn quota_percent(x: f64) -> String {
     }
 }
 
+/// A temporary API-equivalent quote in the selected display currency.
+/// Never serialize it over the user's editable rates.
+#[derive(Clone)]
+pub struct AutoPrice {
+    pub rates: [f64; 4],
+    pub adjustments: BTreeMap<i32, f64>,
+    pub checked: i64,
+    pub expires: i64,
+    pub known: [bool; 4],
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Model {
     pub name: String,
     pub daily: f64,
     pub token_cap: u64,
     pub rates: [f64; 4],
+    #[serde(skip)]
+    pub auto_price: Option<AutoPrice>,
+    #[serde(skip)]
+    pub snapshot_quota: bool,
     pub days: BTreeMap<i32, Usage>,
     /// Unix seconds of the latest observed usage, independent of quota refreshes.
     #[serde(default)]
@@ -577,12 +592,12 @@ impl Model {
     /// Antigravity records reasoning modes as suffixes on Gemini IDs.
     /// Preserve the exact ledger rows, especially for independently priced modes.
     pub fn antigravity_model(&self) -> Option<&str> {
-        if !self.managed() || self.account.is_some() {
+        if !self.managed() {
             return None;
         }
         let id = self.name.strip_prefix("Antigravity · ")?;
         if id.starts_with("gemini-")
-            && let Some((base, "low" | "medium" | "high")) = id.rsplit_once('-')
+            && let Some((base, "low" | "medium" | "high" | "xhigh")) = id.rsplit_once('-')
         {
             return Some(base);
         }
@@ -637,7 +652,9 @@ impl Model {
         }
         let mut source = agent.to_string();
         let mut parts: Vec<_> = id.split('-').collect();
-        if id.starts_with("gemini-") && matches!(parts.last(), Some(&"low" | &"medium" | &"high")) {
+        if id.starts_with("gemini-")
+            && matches!(parts.last(), Some(&"low" | &"medium" | &"high" | &"xhigh"))
+        {
             let mode = parts.pop().unwrap();
             source.push_str(&format!(" · {}{}", mode[..1].to_uppercase(), &mode[1..]));
         }
@@ -685,6 +702,8 @@ impl Model {
             daily: 0.,
             token_cap: 100_000,
             rates: [0.; 4],
+            auto_price: None,
+            snapshot_quota: false,
             days: BTreeMap::new(),
             last_activity: 0,
             hidden: false,
@@ -694,14 +713,36 @@ impl Model {
         }
     }
 
+    pub fn quote(&self) -> Option<&AutoPrice> {
+        self.auto_price.as_ref().filter(|_| self.rates == [0.; 4])
+    }
+
+    pub fn effective_rates(&self) -> [f64; 4] {
+        self.quote().map_or(self.rates, |q| q.rates)
+    }
+
     pub fn summary(&self, today: i32, period: Period) -> Summary {
         let days = period.days();
         let mut u = Usage::default();
         for (_, usage) in self.days.range(today - days + 1..=today) {
             u.add(*usage)
         }
-        let [input, output, cached, write] = self.rates;
+        let [input, output, cached, write] = self.effective_rates();
+        let quote = self.quote();
+        let premium = quote.map_or(0., |q| {
+            q.adjustments
+                .range(today - days + 1..=today)
+                .map(|(_, charge)| *charge)
+                .sum::<f64>()
+        });
+        let unpriced = self.imported
+            && self.rates == [0.; 4]
+            && [u.input, u.output, u.cached, u.write]
+                .iter()
+                .enumerate()
+                .any(|(i, &n)| n > 0 && quote.is_none_or(|q| !q.known[i]));
         let spent = u.cost
+            + premium
             + (u.input as f64 * input
                 + u.output as f64 * output
                 + u.cached as f64 * cached
@@ -713,6 +754,8 @@ impl Model {
             managed,
             account: if managed { self.account } else { None },
             spent,
+            estimated: quote.is_some() && spent > u.cost,
+            unpriced,
             budget: self.daily * days as f64,
             tokens: u.tokens(),
             cap: if managed {
@@ -797,6 +840,8 @@ pub struct Summary {
     pub managed: bool,
     pub account: Option<AccountWindow>,
     pub spent: f64,
+    pub estimated: bool,
+    pub unpriced: bool,
     pub budget: f64,
     pub tokens: u64,
     pub cap: u64,
@@ -815,6 +860,8 @@ impl Summary {
         self.managed |= other.managed;
         self.account = None;
         self.spent += other.spent;
+        self.estimated |= other.estimated;
+        self.unpriced |= other.unpriced;
         self.budget += other.budget;
         self.tokens += other.tokens;
         self.cap += other.cap;
@@ -856,6 +903,15 @@ impl Summary {
             None
         }
     }
+    pub fn money_label(self, prefs: Settings) -> String {
+        if self.unpriced && self.spent == 0. {
+            return "—".into();
+        }
+        let prefix = if self.estimated { "≈" } else { "" };
+        let suffix = if self.unpriced { "+" } else { "" };
+        format!("{prefix}{}{suffix}", prefs.money(self.spent))
+    }
+
     pub fn rail_readout(self, prefs: Settings) -> (String, String) {
         match prefs.display {
             Display::Percent if self.use_token_fallback() => {
@@ -866,10 +922,10 @@ impl Summary {
                 self.limit_label().unwrap_or("No limit").into(),
             ),
             Display::Money if self.use_token_fallback() => (
-                prefs.money(self.spent),
+                self.money_label(prefs),
                 format!("{} tok", rail_tokens(self.headline())),
             ),
-            Display::Money => (prefs.money(self.spent), self.percent()),
+            Display::Money => (self.money_label(prefs), self.percent()),
             Display::Tokens => (
                 rail_tokens(self.headline()),
                 match prefs.period {

@@ -130,9 +130,18 @@ impl Canvas<'_> {
         let days = s.insights["days"]
             .as_array()
             .map_or(&[][..], |d| d.as_slice());
+        let money = |slice: &[serde_json::Value]| {
+            let mut total = crate::model::Summary::default();
+            for day in slice {
+                total.spent += day["spent"].as_f64().unwrap_or_default();
+                total.estimated |= day["estimated"] == true;
+                total.unpriced |= day["unpriced"] == true;
+            }
+            total.money_label(prefs)
+        };
         let format_total = |slice: &[serde_json::Value]| {
             if s.chart_spend {
-                prefs.money(slice.iter().filter_map(|d| d["spent"].as_f64()).sum())
+                money(slice)
             } else {
                 compact(
                     slice
@@ -246,7 +255,7 @@ impl Canvas<'_> {
             let label = format!(
                 "{} tokens   ·   {}",
                 exact_tokens(day["tokens"].as_u64().unwrap_or(0)),
-                prefs.money(day["spent"].as_f64().unwrap_or(0.))
+                money(std::slice::from_ref(day))
             );
             right_a(&label, x + 366., y + 325., 11.5, TEXT, a, 229.);
         }
@@ -266,7 +275,11 @@ impl Canvas<'_> {
             false,
         );
         left_a(
-            if forecast.is_some() {
+            if forecast.is_some() && days.iter().any(|day| day["unpriced"] == true) {
+                "Partial forecast. Excludes unpriced tokens."
+            } else if forecast.is_some() && days.iter().any(|day| day["estimated"] == true) {
+                "Includes API price estimates and idle days."
+            } else if forecast.is_some() {
                 "Based on recorded costs, including idle days."
             } else {
                 "Needs three completed days with costs."

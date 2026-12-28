@@ -102,10 +102,26 @@ fn run() -> Result<(), String> {
             let verbose = verbose_flag || db.settings.verbose;
             for m in &db.live {
                 let s = m.summary(today(), db.settings.period);
+                let amount = if s.unpriced && s.spent == 0. {
+                    "No price data".to_string()
+                } else if s.estimated {
+                    format!("{} API estimate", s.money_label(db.settings))
+                } else {
+                    format!("{} spent", s.money_label(db.settings))
+                };
                 if s.managed {
                     let mut quota = s.quota_label();
                     if let Some(q) = s.account {
                         quota.push_str(&format!(" used · resets {}", q.reset_label()));
+                        if m.snapshot_quota {
+                            quota.push_str(" · local snapshot");
+                        }
+                        if verbose {
+                            quota.push_str(&format!(
+                                " · checked {}s ago",
+                                storage::now().saturating_sub(q.fetched_at)
+                            ));
+                        }
                         if let Some(w) = q.weekly {
                             quota.push_str(&format!(" · Week {}", model::quota_percent(w)));
                         }
@@ -113,11 +129,18 @@ fn run() -> Result<(), String> {
                     if let Some(q) = m.last_account {
                         quota.push_str(&format!(" · {}", q.historical_label()));
                     }
+                    if verbose && let Some(price) = m.quote() {
+                        quota.push_str(&format!(
+                            " · API prices checked {}h ago · expire in {}h",
+                            storage::now().saturating_sub(price.checked) / 3600,
+                            price.expires.saturating_sub(storage::now()) / 3600
+                        ));
+                    }
                     if verbose && m.hidden {
                         quota.push_str(" · hidden");
                     }
                     println!(
-                        "{}\t{} new tokens\t{}\t{} total · {} input · {} output · {} cache read · {} cache write\t{} spent",
+                        "{}\t{} new tokens\t{}\t{} total · {} input · {} output · {} cache read · {} cache write\t{}",
                         m.name,
                         s.headline(),
                         quota,
@@ -126,7 +149,7 @@ fn run() -> Result<(), String> {
                         s.output,
                         s.cached,
                         s.write,
-                        db.settings.money(s.spent)
+                        amount
                     );
                     continue;
                 }
@@ -164,18 +187,18 @@ fn run() -> Result<(), String> {
                 }
                 if extras.is_empty() {
                     println!(
-                        "{}\t{} tokens\t{} spent\t{} used",
+                        "{}\t{} tokens\t{}\t{} used",
                         m.name,
                         s.tokens,
-                        db.settings.money(s.spent),
+                        amount,
                         s.percent()
                     );
                 } else {
                     println!(
-                        "{}\t{} tokens\t{} spent\t{} used\t{}",
+                        "{}\t{} tokens\t{}\t{} used\t{}",
                         m.name,
                         s.tokens,
-                        db.settings.money(s.spent),
+                        amount,
                         s.percent(),
                         extras.join(" · ")
                     );
@@ -183,6 +206,8 @@ fn run() -> Result<(), String> {
             }
         }
         Some("sync") => {
+            #[cfg(target_os = "macos")]
+            mac::request_companion_refresh();
             let report = capture::sync_default(&directory())?;
             if report.events > 0 || report.models_discovered > 0 {
                 #[cfg(target_os = "macos")]

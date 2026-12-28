@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
-"""On-device usage importer. Optional quota reads through the installed Codex CLI."""
+"""On-device usage importer with optional CLI quotas and public price updates."""
 
 import collections, contextlib, datetime as dt, fcntl, hashlib, json, os, re
 import select, sqlite3, subprocess, sys, tempfile, time
 from pathlib import Path
 from compression import zstd
+from concurrent.futures import ThreadPoolExecutor
+
+# Isolated Python (-I) omits the script directory. Only import the installed sibling.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import feeds
+finally:
+    sys.path.pop(0)
 
 os.umask(0o077)
 HOME = Path.home()
@@ -755,30 +763,27 @@ def account_snapshot(names, cache, now):
         if len(matches) != 1:
             continue
         entry = matches[0]
-        fetched = entry.get("fetchedAt", 0) / 1000
-        if entry.get("error") or not (0 <= now - fetched < 900):
+        if not isinstance(entry, dict) or entry.get("error"):
+            continue
+        stamp = entry.get("fetchedAt")
+        if type(stamp) not in (float, int) or not 0 <= now * 1000 - stamp < 900000:
+            continue
+        usage = entry.get("usage")
+        windows = usage.get("windows") if isinstance(usage, dict) else None
+        if not isinstance(windows, list):
             continue
         available = {}
-        for w in entry.get("usage", {}).get("windows", []):
+        for w in windows:
+            if not isinstance(w, dict):
+                continue
             label = w.get("label")
             if label not in ("Week", "Session", "Cursor", "Other", "Grok"):
                 continue
-            used = w.get("usedFraction")
-            if type(used) not in (int, float) or not 0 <= used <= 1:
-                continue
-            try:
-                reset = int(dt.datetime.fromisoformat(w["resetsAt"]).timestamp())
-            except (ValueError, TypeError, KeyError):
-                continue
-            if reset <= now:
-                continue
-            available[label] = dict(
-                used=used,
-                window=label,
-                reset=reset,
-                valid_until=min(int(fetched) + 900, reset),
-                fetched_at=int(fetched),
+            q = feeds.window(
+                label, w.get("usedFraction"), w.get("resetsAt"), int(stamp // 1000)
             )
+            if q and q["valid_until"] > now:
+                available[label] = q
         for name in out:
             if not name.startswith(agent + " · "):
                 continue
@@ -796,12 +801,12 @@ def account_snapshot(names, cache, now):
     return out
 
 
-def cli_path():
-    if "--codex-cli" not in sys.argv:
+def cli_path(flag="--codex-cli"):
+    if flag not in sys.argv:
         return None
-    path = Path(sys.argv[sys.argv.index("--codex-cli") + 1])
+    path = Path(sys.argv[sys.argv.index(flag) + 1])
     if not path.is_absolute():
-        raise ValueError("--codex-cli requires an absolute executable path")
+        raise ValueError(f"{flag} requires an absolute executable path")
     return path
 
 
@@ -946,34 +951,25 @@ def direct_codex(log_window, cli, now, force=False):
     path = ROOT / "codex-window.json"
     old = read_json(path)
     candidate = old.get("window")
-    if (
-        not isinstance(candidate, dict)
-        or any(
-            type(candidate.get(field)) is not int
-            for field in ("reset", "valid_until", "fetched_at")
-        )
-        or type(candidate.get("used")) not in (int, float)
-        or not 0 <= candidate["used"] <= 1
-        or candidate.get("window") not in ("Week", "Session")
-        or candidate["valid_until"] > candidate["fetched_at"] + 900
+    if not feeds.retained(candidate, now) or candidate["window"] not in (
+        "Week",
+        "Session",
     ):
         candidate = None
-    if candidate and (
-        not 0 <= now - candidate["fetched_at"] < 86400 or candidate["reset"] <= now
-    ):
-        candidate = None
-    if (
-        log_window
-        and log_window["reset"] > now
-        and (not candidate or log_window["fetched_at"] > candidate["fetched_at"])
+    if feeds.retained(log_window, now) and (
+        not candidate or log_window["fetched_at"] > candidate["fetched_at"]
     ):
         candidate = log_window
     retry = old.get("retry", 0)
     if type(retry) is not int or retry > now + 120:
         retry = 0
+    # A busy local session must not postpone the independent provider check forever.
+    checked = old.get("checked", 0)
+    if type(checked) is not int or checked > now:
+        checked = 0
     due = now >= retry and (
         not candidate
-        or now - candidate["fetched_at"] >= 300
+        or now - (checked or candidate["fetched_at"]) >= 60
         or candidate["valid_until"] <= now
     )
     if cli and (force or due):
@@ -989,14 +985,18 @@ def direct_codex(log_window, cli, now, force=False):
         ):
             current = None
         if current:
-            candidate, retry = current, 0
+            candidate, retry, checked = current, 0, current["fetched_at"]
         else:
             retry = now + 60
             if candidate:
                 candidate = dict(
                     candidate, valid_until=min(now, candidate["valid_until"])
                 )
-    new = dict(window=candidate, retry=retry)
+    new = dict(
+        window=candidate,
+        retry=retry,
+        checked=checked or (candidate or {}).get("fetched_at", 0),
+    )
     if old != new:
         atom(path, new)
     return candidate
@@ -1011,41 +1011,160 @@ def consume_refresh():
         return False
 
 
-def update_accounts(log_window=None, cli=None, include_zeron=False):
+def cli_windows(agent, cli, names, now, force):
+    path = ROOT / (agent.lower() + "-windows.json")
+    prior = read_json(path)
+    due = prior.get("next", 0)
+    cached = prior.get("windows")
+    cached = (
+        {n: q for n, q in cached.items() if n in names and feeds.retained(q, now)}
+        if isinstance(cached, dict)
+        else {}
+    )
+    if (
+        not force
+        and type(due) is int
+        and now < due <= now + 300
+        and (cached or prior.get("failures"))
+    ):
+        return cached
+    values = feeds.probe(cli, agent, names, ROOT)
+    failed = not values
+    # Keep older windows out of live rings, even on a partial result.
+    for name, q in cached.items():
+        if name not in values:
+            values[name] = dict(q, valid_until=min(now, q["valid_until"]))
+    failures = prior.get("failures")
+    if type(failures) is not int or failures < 0:
+        failures = 0
+    attempts = min(4, failures + 1) if failed else 0
+    wait = min(300, 60 * 2 ** max(0, attempts - 1))
+    atom(path, dict(windows=values, next=now + wait, failures=attempts))
+    return values
+
+
+def update_accounts(
+    log_window=None,
+    cli=None,
+    include_zeron=False,
+    *,
+    commands=None,
+    snapshot_path=None,
+    diagnostics=None,
+):
     if not STATE.exists():
         return False
-    names = json.loads(STATE.read_bytes())
+    names = read_json(STATE)
     now = int(time.time())
     force = consume_refresh()
-    view = dict.fromkeys(names)
-    if include_zeron:
+    path = APP / "account-usage.json"
+    previous = read_json(path)
+    native = {}
+    with ThreadPoolExecutor(3) as pool:
+        tasks = {}
+        for agent, executable in (commands or {}).items():
+            subset = [n for n in names if n.startswith(agent + " · ")]
+            if subset and executable:
+                tasks[agent] = pool.submit(
+                    cli_windows, agent, executable, subset, now, force
+                )
+        if any(n.startswith("Codex · ") for n in names):
+            q = direct_codex(log_window, cli, now, force)
+            native.update(
+                dict.fromkeys((n for n in names if n.startswith("Codex · ")), q)
+            )
+        if any(n.startswith("Claude Code · ") for n in names):
+            native.update(
+                dict.fromkeys(
+                    (n for n in names if n.startswith("Claude Code · ")),
+                    claude_window(now),
+                )
+            )
+        for task in tasks.values():
+            native.update(task.result())
+    now = int(time.time())
+    fallback = {}
+    if include_zeron or snapshot_path:
         try:
-            view = account_snapshot(
-                names, read_json(HOME / ".zeron/agent-accounts/usage-cache.json"), now
+            fallback = account_snapshot(
+                names,
+                read_json(
+                    snapshot_path or HOME / ".zeron/agent-accounts/usage-cache.json"
+                ),
+                now,
             )
         except (ValueError, TypeError, AttributeError, OverflowError, OSError):
             pass
-    for prefix, reader in (
-        ("Codex · ", lambda: direct_codex(log_window, cli, now, force)),
-        ("Claude Code · ", lambda: claude_window(now)),
-    ):
-        if any(n.startswith(prefix) for n in names):
-            window = reader()
-            if window:
-                for name in names:
-                    if name.startswith(prefix) and (
-                        not view[name]
-                        or window["fetched_at"] >= view[name]["fetched_at"]
-                    ):
-                        view[name] = window
-    path = APP / "account-usage.json"
-    if path.exists() and read_json(path) == view:
+    view = {}
+    origins = {}
+    mismatches = set()
+    for name in names:
+        agent = name.partition(" · ")[0]
+        direct = native.get(name)
+        local = fallback.get(name)
+        q = feeds.select(direct, local, now)
+        if feeds.conflicts(direct, local, now) or (
+            agent == "Codex" and feeds.conflicts(direct, log_window, now)
+        ):
+            mismatches.add(agent)
+        if not q and (include_zeron or snapshot_path):
+            # Only a previous snapshot can fill this historical slot.
+            old = previous.get(name)
+            if feeds.retained(old, now) and old.get("source") == "snapshot":
+                q = dict(old, valid_until=min(now, old["valid_until"]))
+        view[name] = q
+        origins[name] = (
+            "tokens"
+            if not q
+            else "historical"
+            if q["valid_until"] <= now
+            else q.get("source", "native")
+        )
+    if diagnostics is not None:
+        diagnostics.update(sources=origins, quota_disagreements=sorted(mismatches))
+    if path.exists() and previous == view:
         return False
     atom(path, view)
     return True
 
 
+def update_prices(db, diagnostics):
+    path = APP / "pricing.json"
+    if "--auto-pricing" not in sys.argv:
+        if "--no-auto-pricing" in sys.argv and read_json(path):
+            atom(path, {})
+            return True
+        return False
+    now = int(time.time())
+    cache = ROOT / "catalog.json"
+    old = read_json(cache)
+    catalog = feeds.refresh_catalog(old, now)
+    if old != catalog:
+        atom(cache, catalog)
+    result = feeds.pricing(catalog, read_json(STATE), db, now)
+    diagnostics["pricing"] = {
+        "matched": len(result.get("models", {})),
+        "checked": result.get("checked", 0),
+        "fx_checked": result.get("fx_checked", 0),
+        "retrying": [
+            key
+            for key, x in catalog.items()
+            if x.get("attempt", 0) > x.get("checked", 0)
+        ],
+    }
+    if read_json(path) == result:
+        return False
+    atom(path, result)
+    return True
+
+
 def main():
+    if "--help" in sys.argv:
+        print(__doc__)
+        print(
+            "sync.py [--init | --verify] [--codex-cli PATH] [--agy-cli PATH] [--grok-cli PATH] [--auto-pricing] [--quota-cache PATH] [--include-zeron]"
+        )
+        return 0
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     if "--init" in sys.argv:
         APP.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1069,7 +1188,8 @@ def main():
             # Avoid a full aggregation during idle polls, including after a restart.
             version = [db.execute("SELECT count(*) FROM events").fetchone()[0], TODAY]
             status = ROOT / "status.json"
-            last = json.loads(status.read_bytes()) if status.exists() else {}
+            last = read_json(status)
+            needs_notify = last.pop("notifyPending", False)
             if (
                 c.changed
                 or c.new_day
@@ -1079,10 +1199,7 @@ def main():
                 or "--verify" in sys.argv
             ):
                 cur = snapshot(c.totals())
-                changed = publish(cur, "--init" in sys.argv, c.last_activity)
-                if changed or last.get("notifyPending"):
-                    atom(status, {"notifyPending": True})
-                    notify()
+                needs_notify |= publish(cur, "--init" in sys.argv, c.last_activity)
                 counts_by_agent = collections.Counter()
                 current = collections.Counter()
                 new_today = collections.Counter()
@@ -1099,16 +1216,50 @@ def main():
                     new_today=new_today,
                     rolling30=counts_by_agent,
                 )
-            if update_accounts(
-                c.codex_window, cli_path(), "--include-zeron" in sys.argv
-            ):
-                atom(status, {"notifyPending": True})
-                notify()
+            report = {}
+            quota_file = (
+                Path(sys.argv[sys.argv.index("--quota-cache") + 1])
+                if "--quota-cache" in sys.argv
+                else None
+            )
+            needs_notify |= update_accounts(
+                c.codex_window,
+                cli_path(),
+                "--include-zeron" in sys.argv,
+                commands={
+                    "Antigravity": cli_path("--agy-cli"),
+                    "Grok": cli_path("--grok-cli"),
+                },
+                snapshot_path=quota_file,
+                diagnostics=report,
+            )
+            try:
+                needs_notify |= update_prices(db, report)
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                OverflowError,
+                sqlite3.Error,
+                subprocess.SubprocessError,
+            ) as exc:
+                c.errors["pricing " + type(exc).__name__] += 1
+            last["feeds"] = report
             last.update(
                 checked=dt.datetime.now().astimezone().isoformat(),
                 errors=c.errors,
                 files=c.scanned,
             )
+            if needs_notify:
+                # Keep a full readable status even during a slow notification.
+                atom(status, dict(last, notifyPending=True))
+                try:
+                    notify()
+                except (OSError, subprocess.SubprocessError) as exc:
+                    last["notifyPending"] = True
+                    c.errors["notify " + type(exc).__name__] += 1
             atom(status, last)
             if "--verify" in sys.argv or "--init" in sys.argv:
                 print(json.dumps(last, indent=2))
