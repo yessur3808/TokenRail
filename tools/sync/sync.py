@@ -58,7 +58,7 @@ def key(*v):
 
 def model(x):
     if isinstance(x, dict):
-        x = x.get("id") or x.get("modelName")
+        x = x.get("id") or x.get("modelName") or x.get("modelId")
     return (
         x
         if isinstance(x, str)
@@ -149,7 +149,9 @@ class Collector:
             """INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(eid) DO UPDATE SET inp=excluded.inp,outp=excluded.outp,
           cache=excluded.cache,writes=excluded.writes,label=excluded.label
-          WHERE excluded.inp+excluded.outp+excluded.cache+excluded.writes > inp+outp+cache+writes""",
+          WHERE excluded.inp+excluded.outp+excluded.cache+excluded.writes > inp+outp+cache+writes
+             OR (label='Cursor · unspecified' AND excluded.label != label AND
+                 (excluded.inp,excluded.outp,excluded.cache,excluded.writes)=(inp,outp,cache,writes))""",
             (eid, src, sid, label, d, *v, int(secondary)),
         ).rowcount
         # Existing IDs may reappear in copied sessions. Fill missing timestamps
@@ -274,7 +276,12 @@ class Collector:
             if u.get("totalTokens") == sum(v[:2]) and v[0] >= sum(v[2:]):
                 v = (v[0] - sum(v[2:]), *v[1:])
             self.timed(
-                src, key(r["agentId"]), r["runId"], r.get("model"), r["endedAt"], v
+                src,
+                key(r["agentId"]),
+                r["runId"],
+                feeds.cursor_base(model(r.get("model") or r.get("modelId"))),
+                r["endedAt"],
+                v,
             )
         elif src == "pi":
             if r.get("type") == "session":
@@ -361,6 +368,9 @@ class Collector:
         if day(st.st_mtime) < START or not st.st_size or p.is_symlink():
             return
         fid = key("responses-v2", str(p)) if src == "codex" else key(str(p))
+        # Revisit legacy run files once to recover model IDs and activity times.
+        if src == "cursor":
+            fid = key("cursor-runs-v2", str(p))
         row = self.db.execute(
             "SELECT stamp,pos,ctx FROM files WHERE k=?", (fid,)
         ).fetchone()
@@ -402,6 +412,12 @@ class Collector:
                         and src not in ("antigravity", "cursor")
                     ):
                         break
+                    if src == "cursor" and not b.endswith(b"\n"):
+                        # A split final write must be readable again on the next poll.
+                        try:
+                            json.loads(b)
+                        except ValueError:
+                            break
                     pos += len(b)
                     if (
                         src == "zeron"
@@ -444,7 +460,7 @@ class Collector:
         p = HOME / "Library/Application Support/Cursor/User/globalStorage/state.vscdb"
         if not p.exists():
             return
-        fid = key(str(p))
+        fid = key("cursor-ide-v2", str(p))
         stamp = str(
             [
                 (f.stat().st_size, f.stat().st_mtime_ns)
@@ -457,14 +473,35 @@ class Collector:
         ).fetchone():
             return
         with contextlib.closing(readonly(p)) as db:
-            for k, t, i, o, m in db.execute("""
-                SELECT key,json_extract(value,'$.createdAt'),json_extract(value,'$.tokenCount.inputTokens'),
-                    json_extract(value,'$.tokenCount.outputTokens'),json_extract(value,'$.modelInfo.modelName')
+            # Some builds put the model only on the corresponding user request.
+            # A chat can switch models, so never use a thread's latest selection.
+            choices = collections.defaultdict(set)
+            replies = []
+            for k, kind, request, m, t, i, o in db.execute("""
+                SELECT key,json_extract(value,'$.type'),json_extract(value,'$.requestId'),
+                    coalesce(nullif(json_extract(value,'$.modelInfo.modelName'),''),
+                        json_extract(value,'$.modelInfo.modelId'),json_extract(value,'$.modelId')),
+                    json_extract(value,'$.createdAt'),json_extract(value,'$.tokenCount.inputTokens'),
+                    json_extract(value,'$.tokenCount.outputTokens')
                 FROM cursorDiskKV WHERE key GLOB 'bubbleId:*' AND json_valid(value)
-                AND json_extract(value,'$.type')=2 AND (json_extract(value,'$.tokenCount.inputTokens')>0
-                  OR json_extract(value,'$.tokenCount.outputTokens')>0)"""):
+                AND (json_extract(value,'$.type')=1 OR (json_extract(value,'$.type')=2
+                  AND (json_extract(value,'$.tokenCount.inputTokens')>0
+                    OR json_extract(value,'$.tokenCount.outputTokens')>0)))"""):
                 sid = k.split(":")[1]
-                self.timed("cursor", key(sid), k, m, t, (i or 0, o or 0, 0, 0))
+                name = feeds.cursor_base(model(m))
+                if kind == 1:
+                    if sid and request and name != "unspecified":
+                        choices[sid, request].add(name)
+                else:
+                    replies.append((sid, request, k, name, t, i, o))
+            for sid, request, k, name, t, i, o in replies:
+                candidates = choices.get((sid, request))
+                if name == "unspecified" and candidates and len(candidates) == 1:
+                    name = next(iter(candidates))
+                try:
+                    self.timed("cursor", key(sid), k, name, t, (i or 0, o or 0, 0, 0))
+                except (OSError, TypeError, ValueError, OverflowError):
+                    self.errors["cursor IDE record"] += 1
         self.db.execute(
             "INSERT OR REPLACE INTO files VALUES(?,?,?,?,?)",
             (fid, stamp, 0, "{}", TODAY),
@@ -560,12 +597,11 @@ class Collector:
         except (TypeError, ValueError, OverflowError, OSError):
             pass
 
-    def scan(self, include_zeron=False):
-        for src, pat in [
+    def scan(self, include_zeron=False, cursor_runs=None):
+        sources = [
             ("codex", ".codex/sessions/**/rollout-*.jsonl*"),
             ("codex", ".codex/archived_sessions/**/rollout-*.jsonl*"),
             ("claude-code", ".claude/projects/**/*.jsonl"),
-            ("cursor", ".zeron/cursor-state/agents/*/runs.ndjson"),
             ("cursor", ".cursor/agents/**/runs.ndjson"),
             (
                 "antigravity",
@@ -577,10 +613,22 @@ class Collector:
             ("gemini", ".gemini/tmp/*/chats/session-*.json"),
             ("zeron", ".zeron/orgs/*/*/journals/*.jsonl"),
             ("zeron", ".zeron/profiles/*/journals/*.jsonl"),
-        ]:
-            if pat.startswith(".zeron/") and not include_zeron:
-                continue
-            for p in HOME.glob(pat):
+        ]
+        files = [
+            (src, HOME.glob(pat))
+            for src, pat in sources
+            if src != "zeron" or include_zeron
+        ]
+        # A Cursor SDK store is independent of journal imports. Only read its run summaries.
+        roots = set()
+        if include_zeron:
+            roots.add(HOME / ".zeron/cursor-state/agents")
+        if cursor_runs:
+            roots.add(cursor_runs)
+        for folder in roots:
+            files.append(("cursor", folder.glob("*/runs.ndjson")))
+        for src, paths in files:
+            for p in paths:
                 if p.suffix not in (".json", ".jsonl", ".ndjson", ".zst"):
                     continue
                 try:
@@ -806,7 +854,7 @@ def cli_path(flag="--codex-cli"):
         return None
     path = Path(sys.argv[sys.argv.index(flag) + 1])
     if not path.is_absolute():
-        raise ValueError(f"{flag} requires an absolute executable path")
+        raise ValueError(f"{flag} requires an absolute path")
     return path
 
 
@@ -1043,24 +1091,65 @@ def cli_windows(agent, cli, names, now, force):
     return values
 
 
+def discover_cursor(cli, now, force, diagnostics):
+    path = ROOT / "cursor-models.json"
+    prior = read_json(path)
+    checked = prior.get("checked", 0)
+    attempt = prior.get("attempt", 0)
+    ids = prior.get("models", [])
+    if (
+        not isinstance(ids, list)
+        or len(ids) > 512
+        or not all(isinstance(m, str) and feeds.CURSOR_ID.fullmatch(m) for m in ids)
+    ):
+        ids = []
+    if type(checked) is not int or not 0 < checked <= now or not ids:
+        checked, ids = 0, []
+    if type(attempt) is not int or not 0 < attempt <= now:
+        attempt = 0
+    # The account catalog changes much less frequently than its quota.
+    interval = 60 if force else 300 if attempt > checked else 3600
+    if not attempt or now - attempt >= interval:
+        attempt = now
+        models = feeds.cursor_models(cli, ROOT)
+        if models:
+            checked, ids = now, models
+        atom(path, dict(attempt=attempt, checked=checked, models=ids))
+    if now - checked >= 7 * feeds.DAY:
+        ids = []
+    if diagnostics is not None:
+        diagnostics["cursor_catalog"] = dict(
+            models=len(ids), checked=checked, retrying=attempt > checked
+        )
+    return ["Cursor · " + ident for ident in ids]
+
+
 def update_accounts(
     log_window=None,
     cli=None,
     include_zeron=False,
     *,
     commands=None,
+    cursor_cli=None,
+    cursor_ids=(),
     snapshot_path=None,
     diagnostics=None,
 ):
     if not STATE.exists():
         return False
-    names = read_json(STATE)
+    tracked = read_json(STATE)
+    names = list(tracked)
     now = int(time.time())
     force = consume_refresh()
     path = APP / "account-usage.json"
     previous = read_json(path)
     native = {}
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(4) as pool:
+        catalog = (
+            pool.submit(discover_cursor, cursor_cli, now, force, diagnostics)
+            if cursor_cli
+            else None
+        )
         tasks = {}
         for agent, executable in (commands or {}).items():
             subset = [n for n in names if n.startswith(agent + " · ")]
@@ -1082,6 +1171,13 @@ def update_accounts(
             )
         for task in tasks.values():
             native.update(task.result())
+        if catalog:
+            names.extend(name for name in catalog.result() if name not in tracked)
+    # Additional configured IDs can cover a host SDK with a different catalog.
+    for ident in cursor_ids:
+        name = "Cursor · " + feeds.cursor_base(ident)
+        if feeds.CURSOR_ID.fullmatch(ident) and name not in names:
+            names.append(name)
     now = int(time.time())
     fallback = {}
     if include_zeron or snapshot_path:
@@ -1113,6 +1209,8 @@ def update_accounts(
             if feeds.retained(old, now) and old.get("source") == "snapshot":
                 q = dict(old, valid_until=min(now, old["valid_until"]))
         view[name] = q
+        if name not in tracked:
+            continue
         origins[name] = (
             "tokens"
             if not q
@@ -1162,7 +1260,7 @@ def main():
     if "--help" in sys.argv:
         print(__doc__)
         print(
-            "sync.py [--init | --verify] [--codex-cli PATH] [--agy-cli PATH] [--grok-cli PATH] [--auto-pricing] [--quota-cache PATH] [--include-zeron]"
+            "sync.py [--init | --verify] [--codex-cli PATH] [--cursor-cli PATH] [--cursor-runs DIR] [--cursor-model ID] [--agy-cli PATH] [--grok-cli PATH] [--auto-pricing] [--quota-cache PATH] [--include-zeron]"
         )
         return 0
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1184,7 +1282,7 @@ def main():
                 db.execute("DELETE FROM files")
                 db.execute("PRAGMA user_version=3")
                 c.changed = True
-            c.scan("--include-zeron" in sys.argv)
+            c.scan("--include-zeron" in sys.argv, cli_path("--cursor-runs"))
             # Avoid a full aggregation during idle polls, including after a restart.
             version = [db.execute("SELECT count(*) FROM events").fetchone()[0], TODAY]
             status = ROOT / "status.json"
@@ -1230,6 +1328,12 @@ def main():
                     "Antigravity": cli_path("--agy-cli"),
                     "Grok": cli_path("--grok-cli"),
                 },
+                cursor_cli=cli_path("--cursor-cli"),
+                cursor_ids=[
+                    v
+                    for flag, v in zip(sys.argv, sys.argv[1:])
+                    if flag == "--cursor-model"
+                ],
                 snapshot_path=quota_file,
                 diagnostics=report,
             )

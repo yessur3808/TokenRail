@@ -3077,19 +3077,30 @@ impl Canvas<'_> {
         let models = s.db.models();
         let shown = s.rail_visible().count();
 
-        // Top section header: title + 8-slot orb-gradient capacity meter + Add pill
-        text_w(
-            "Rail visibility",
-            ox + 18.0,
-            oy + 109.0,
-            12.5,
-            W_SEMIBOLD,
-            TEXT,
-            alpha,
-            0.0,
-            140.0,
-            false,
-        );
+        if s.db.settings.source == Source::Live && !s.db.cursor_models.is_empty() {
+            self.segmented(
+                rect(ox + SETTINGS_PAD, oy + 95., 178., 28.),
+                &["Tracked", &format!("Cursor · {}", s.db.cursor_models.len())],
+                f64::from(s.browsing_cursor()),
+                11.5,
+                alpha,
+                interactive,
+                |i| Action::CursorFilter(i == 1),
+            );
+        } else {
+            text_w(
+                "Rail visibility",
+                ox + 18.,
+                oy + 109.,
+                12.5,
+                W_SEMIBOLD,
+                TEXT,
+                alpha,
+                0.,
+                140.,
+                false,
+            );
+        }
         for slot in 0..MAX_RAIL {
             let dot_x = ox + 210.0 + slot as f64 * 8.0;
             let filled = slot < shown;
@@ -3155,7 +3166,7 @@ impl Canvas<'_> {
         );
         card_a(card, 13.0, alpha);
 
-        if models.is_empty() {
+        if models.is_empty() && !s.browsing_cursor() {
             text_w(
                 "No models tracked yet",
                 ox + anim::SETTINGS_WIDTH * 0.5,
@@ -3194,7 +3205,13 @@ impl Canvas<'_> {
                 alpha,
                 interactive,
             );
-            let hint = if s.visible().any(|i| models[i].antigravity_model().is_some()) {
+            let hint = if s.browsing_cursor() {
+                if s.db.settings.group_quotas {
+                    "Shared ring · Change grouping in Desktop for separate icons."
+                } else {
+                    "Swipe for more · Turn on a model to show it on the rail."
+                }
+            } else if s.visible().any(|i| models[i].antigravity_model().is_some()) {
                 "Swipe for more · Antigravity modes share a row per model."
             } else {
                 "Swipe for more · hidden models still count toward totals."
@@ -3212,7 +3229,9 @@ impl Canvas<'_> {
                 false,
             );
         } else if s.error.is_empty() {
-            let hint = if s.visible().any(|i| models[i].antigravity_model().is_some()) {
+            let hint = if s.browsing_cursor() {
+                "Turn on a model to show it on the rail."
+            } else if s.visible().any(|i| models[i].antigravity_model().is_some()) {
                 "Shown Antigravity modes share one row per model."
             } else if shown == MAX_RAIL && models.len() > MAX_RAIL {
                 "Hide a model to make room for another on the rail."
@@ -3260,14 +3279,13 @@ impl Canvas<'_> {
     }
 
     fn model_rows(&mut self, s: &State, a: &Anim, ox: f64, oy: f64, alpha: f64, interactive: bool) {
-        let models = s.db.models();
         let light = is_light();
         let page = a.page_swap.value.clamp(0.0, 1.0);
         let opacity = alpha * smoothstep(0.0, 1.0, page);
         let x = ox + a.page_dir * 8.0 * (1.0 - page);
         let count = s.visible().len();
         for (slot, i) in s.visible().enumerate() {
-            let m = &models[i];
+            let (m, tracked) = s.listed(i);
             let y = oy + model_row_y(slot);
             if slot > 0 {
                 inset_line_a(ox + 30.0, y - MODEL_ROW_HEIGHT * 0.5, 336.0, opacity);
@@ -3300,7 +3318,16 @@ impl Canvas<'_> {
             );
 
             let (name, agent) = m.display_labels();
-            let sub = if !agent.is_empty() {
+            let sub = if s.browsing_cursor() {
+                if tracked.is_none() {
+                    "Cursor · Available".to_string()
+                } else if m.days.is_empty() {
+                    "Cursor · Tracking".to_string()
+                } else {
+                    let count = m.summary(s.day, Period::Month).headline();
+                    format!("Cursor · {} new tokens · 30d", compact(count))
+                }
+            } else if !agent.is_empty() {
                 agent
             } else if m.daily > 0.0 {
                 format!("{}/day limit", s.db.settings.money(m.daily))
@@ -3334,40 +3361,56 @@ impl Canvas<'_> {
                 false,
             );
 
-            // Quick Edit limits/rates button
-            let edit_hov = a.model_edit_hover[slot].value.clamp(0.0, 1.0);
-            let edit_cx = x + 307.0;
-            circle_a(
-                edit_cx,
-                y,
-                12.5,
-                Color(0xffffff, 0x151922),
-                opacity * (0.04 + 0.10 * edit_hov) * (0.45 + 0.55 * hover),
-            );
-            edit_glyph(
-                edit_cx,
-                y,
-                lerp_color(MUTE, TEXT, edit_hov.max(hover * 0.4)),
-                opacity * (0.55 + 0.45 * hover.max(edit_hov)),
-            );
+            // A catalog suggestion has no saved rates or limits yet.
+            if let Some(index) = tracked {
+                let edit_hov = a.model_edit_hover[slot].value.clamp(0.0, 1.0);
+                let edit_cx = x + 307.0;
+                circle_a(
+                    edit_cx,
+                    y,
+                    12.5,
+                    Color(0xffffff, 0x151922),
+                    opacity * (0.04 + 0.10 * edit_hov) * (0.45 + 0.55 * hover),
+                );
+                edit_glyph(
+                    edit_cx,
+                    y,
+                    lerp_color(MUTE, TEXT, edit_hov.max(hover * 0.4)),
+                    opacity * (0.55 + 0.45 * hover.max(edit_hov)),
+                );
 
+                if interactive {
+                    self.hit(
+                        rect(ox + 291., row_top, 32., MODEL_ROW_HEIGHT),
+                        Action::Edit(Some(index)),
+                    );
+                }
+            }
             // Visibility switch
             let state = a.row_enabled[slot].value;
             toggle_switch(x + 332.0, y - 10.0, state, opacity);
 
             if interactive {
-                self.hit(
-                    rect(ox + 291.0, row_top, 32.0, MODEL_ROW_HEIGHT),
-                    Action::Edit(Some(i)),
-                );
-                self.hit(
-                    rect(ox + SETTINGS_PAD, row_top, 275.0, MODEL_ROW_HEIGHT),
-                    Action::ToggleModel(i),
-                );
-                self.hit(
-                    rect(ox + 323.0, row_top, 57.0, MODEL_ROW_HEIGHT),
-                    Action::ToggleModel(i),
-                );
+                if tracked.is_some() {
+                    self.hit(
+                        rect(ox + SETTINGS_PAD, row_top, 275., MODEL_ROW_HEIGHT),
+                        Action::ToggleModel(i),
+                    );
+                    self.hit(
+                        rect(ox + 323., row_top, 57., MODEL_ROW_HEIGHT),
+                        Action::ToggleModel(i),
+                    );
+                } else {
+                    self.hit(
+                        rect(
+                            ox + SETTINGS_PAD,
+                            row_top,
+                            SETTINGS_CONTENT_W,
+                            MODEL_ROW_HEIGHT,
+                        ),
+                        Action::ToggleModel(i),
+                    );
+                }
             }
         }
         // Subtle empty slot rhythm when fewer than 5 rows on last page

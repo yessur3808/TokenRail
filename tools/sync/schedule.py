@@ -3,6 +3,7 @@
 import argparse
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--codex-cli", type=Path, help="Absolute path to a signed-in Codex CLI"
+    )
+    parser.add_argument(
+        "--cursor-cli",
+        type=Path,
+        help="Absolute Cursor Agent CLI path for model discovery",
+    )
+    parser.add_argument(
+        "--cursor-runs",
+        type=Path,
+        help="Additional Cursor SDK agents directory containing runs.ndjson files",
+    )
+    parser.add_argument(
+        "--cursor-model",
+        action="append",
+        default=[],
+        help="Additional configured Cursor model ID (repeatable)",
     )
     parser.add_argument("--agy-cli", type=Path, help="Absolute Antigravity CLI path")
     parser.add_argument("--grok-cli", type=Path, help="Absolute Grok CLI path")
@@ -47,6 +64,7 @@ def main():
     bins = []
     for name, path in (
         ("--codex-cli", args.codex_cli),
+        ("--cursor-cli", args.cursor_cli),
         ("--agy-cli", args.agy_cli),
         ("--grok-cli", args.grok_cli),
     ):
@@ -60,6 +78,16 @@ def main():
             command.extend([name, str(path)])
             bins.append(str(path.parent))
     command.append("--auto-pricing" if args.auto_pricing else "--no-auto-pricing")
+    if args.cursor_runs:
+        if not args.cursor_runs.is_absolute() or not args.cursor_runs.is_dir():
+            parser.error(
+                "--cursor-runs requires an absolute path to an agents directory"
+            )
+        command.extend(["--cursor-runs", str(args.cursor_runs)])
+    for ident in dict.fromkeys(args.cursor_model):
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}", ident):
+            parser.error("Invalid Cursor model ID")
+        command.extend(["--cursor-model", ident])
     if args.quota_cache:
         if not args.quota_cache.is_absolute() or not args.quota_cache.is_file():
             parser.error("--quota-cache requires an absolute path to a local file")

@@ -376,6 +376,7 @@ enum Action {
     Page(isize),
     Sidebar,
     Models,
+    CursorFilter(bool),
     Costs,
     Edit(Option<usize>),
     Cancel,
@@ -1414,7 +1415,15 @@ impl Rail {
             }
             Action::ColoredIcons => s.db.settings.appearance.colored_icons ^= true,
             Action::SetDetail(detail) => s.detail = detail,
+            Action::CursorFilter(cursor) => {
+                s.cursor_filter = cursor;
+                s.costs_page = 0;
+            }
             Action::Edit(i) => {
+                if i.is_none() && s.browsing_cursor() {
+                    s.cursor_filter = false;
+                    s.costs_page = 0;
+                }
                 if matches!(before, Screen::Models | Screen::Costs) {
                     s.edit_return = Some(before);
                 }
@@ -1455,7 +1464,7 @@ impl Rail {
                 s.db.settings.verbose = !s.db.settings.verbose;
             }
             Action::ToggleModel(i) => {
-                if let Err(e) = s.toggle_rail_visibility(i) {
+                if let Err(e) = s.toggle_listed(i) {
                     s.error = e;
                 }
             }

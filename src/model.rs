@@ -661,6 +661,9 @@ impl Model {
         if id.starts_with("claude-") && parts.len() >= 3 {
             parts.remove(0);
         }
+        if agent == "Cursor" && matches!(id, "auto" | "default") {
+            return ("Auto".into(), source);
+        }
         if agent == "Codex" && id == "codex-auto-review" {
             return ("Auto-review".into(), source);
         }
@@ -1102,6 +1105,9 @@ pub struct Store {
     pub manual: Vec<Model>,
     #[serde(default)]
     pub live: Vec<Model>,
+    /// The signed-in Cursor catalog is separate from tracked usage and the 128-row limit.
+    #[serde(skip)]
+    pub cursor_models: Vec<Model>,
     /// Models the user explicitly deleted so local discovery does not re-add them.
     #[serde(default)]
     pub dismissed: Vec<String>,

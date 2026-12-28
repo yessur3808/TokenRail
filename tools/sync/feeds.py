@@ -3,6 +3,7 @@
 import datetime as dt
 import http.client
 import json
+import os
 import re
 import subprocess
 import time
@@ -13,6 +14,67 @@ CATALOG = "https://models.dev/api.json"
 FX = "https://api.frankfurter.dev/v1/latest?base=USD"
 DAY = 86400
 MODE = re.compile(r"-(?:low|medium|high|xhigh)$")
+
+
+CURSOR_MODE = re.compile(
+    r"(?:-(?:extra-high|low|medium|high|xhigh|minimal|none|max|fast|thinking))+$"
+)
+CURSOR_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}")
+
+
+def cursor_base(ident):
+    """Use the same base IDs for CLI variants and SDK run records."""
+    if ident == "auto":
+        return "default"
+    if ident.startswith("cursor-grok-"):
+        ident = ident.removeprefix("cursor-")
+    if ident.startswith(
+        (
+            "gpt-",
+            "claude-",
+            "gemini-",
+            "grok-",
+            "composer-",
+            "muse-",
+            "kimi-",
+            "glm-",
+            "deepseek-",
+            "aws-bedrock-",
+        )
+    ):
+        ident = CURSOR_MODE.sub("", ident)
+    alias = re.fullmatch(r"claude-(\d+(?:\.\d+)?)-(sonnet|opus|haiku)", ident)
+    if alias:
+        ident = "claude-" + alias[2] + "-" + alias[1].replace(".", "-")
+    return ident
+
+
+def cursor_models(cli, root):
+    """A catalog read only. Never treat a model listing as a completed request."""
+    try:
+        result = subprocess.run(
+            [str(cli), "models"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd=root,
+            env={**os.environ, "NO_COLOR": "1"},
+            timeout=12,
+            check=True,
+        )
+        if len(result.stdout) > 512 * 1024:
+            return []
+        lines = result.stdout.decode().splitlines()
+        if not any(line.strip() == "Available models" for line in lines):
+            return []
+        ids = set()
+        for line in lines:
+            ident, sep, label = line.strip().partition(" - ")
+            if sep and label and CURSOR_ID.fullmatch(ident):
+                ids.add(cursor_base(ident))
+        return sorted(ids) if len(ids) <= 512 else []
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
 
 
 def base_model(name):

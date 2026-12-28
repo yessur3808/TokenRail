@@ -132,7 +132,26 @@ pub fn read(dir: &Path) -> Result<Store, String> {
             let modified = fs::metadata(sidecar)
                 .ok()
                 .map(|m| std::os::unix::fs::MetadataExt::mtime(&m));
-            for m in &mut db.live {
+            // Never add unused catalog entries to the ledger or count them in insights.
+            // Keep the active rows first, followed by the other choices in name order.
+            for name in view.keys().filter(|name| name.starts_with("Cursor · ")) {
+                if crate::usage::valid_name(name).is_err() || db.cursor_models.len() >= 512 {
+                    continue;
+                }
+                let mut m = crate::model::Model::new(name.clone());
+                m.token_cap = 0;
+                m.hidden = true;
+                db.cursor_models.push(m);
+            }
+            db.cursor_models.sort_by_cached_key(|m| {
+                let tracked = db.live.iter().position(|active| active.name == m.name);
+                (
+                    tracked.unwrap_or(usize::MAX),
+                    m.name != "Cursor · default",
+                    !m.name.starts_with("Cursor · composer-"),
+                )
+            });
+            for m in db.live.iter_mut().chain(&mut db.cursor_models) {
                 let entry = view.get(&m.name);
                 // Only imported live rows allow both limits to be zero. Keep
                 // counting new tokens even if the companion file is missing.
@@ -270,6 +289,73 @@ mod tests {
             assert_eq!(db.live[0].summary(day, Period::Today).spent, 3.);
             catalog[field] = valid;
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cursor_catalog_is_not_usage_and_pins_only_the_chosen_model() {
+        use crate::state::{Screen, State};
+        let dir = std::env::temp_dir().join(format!("tokenrail-cursor-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let stamp = now();
+        let current = "Cursor · default";
+        let extra = "Cursor · composer-2.5";
+        let q = serde_json::json!({"window":"Cursor","used":0.14,"reset":stamp+2000,
+            "fetched_at":stamp,"valid_until":stamp+900,"source":"snapshot"});
+        let mut catalog = serde_json::json!({(current):q,(extra):q});
+        for i in 0..10 {
+            catalog[format!("Cursor · gemini-{i}")] = serde_json::Value::Null;
+        }
+        fs::write(dir.join("account-usage.json"), catalog.to_string()).unwrap();
+        update(&dir, |db| {
+            db.live.push(Model::new("unrelated".into()));
+            let mut m = Model::new(current.into());
+            m.token_cap = 0;
+            db.live.push(m);
+            Ok(())
+        })
+        .unwrap();
+        let db = read(&dir).unwrap();
+        assert_eq!(db.live.len(), 2);
+        assert_eq!(db.cursor_models.len(), 12);
+        let mut s = State {
+            db,
+            day: today(),
+            screen: Screen::Models,
+            cursor_filter: true,
+            ..State::default()
+        };
+        assert_eq!(s.costs_pages(), 3);
+        assert_eq!(s.listed(0).1, Some(1));
+        assert_eq!(s.listed(0).0.display_labels().0, "Auto");
+        assert_eq!(s.listed(1).0.name, extra);
+        assert_eq!(s.listed(1).1, None);
+        s.toggle_listed(1).unwrap();
+        assert_eq!(s.listed(1).1, Some(2));
+        assert_eq!(s.rail_visible().count(), 2);
+        assert!(s.db.live[2].snapshot_quota);
+        assert!(s.db.live[2].days.is_empty());
+        s.change_page(-1);
+        assert_eq!(s.visible(), 10..12);
+        update(&dir, |latest| {
+            latest.record(
+                today(),
+                extra.into(),
+                Usage {
+                    input: 125,
+                    ..Usage::default()
+                },
+            )?;
+            s.save_into(latest);
+            Ok(())
+        })
+        .unwrap();
+        let after = read(&dir).unwrap();
+        assert_eq!(after.live.len(), 3);
+        assert_eq!(after.live[2].days[&today()].input, 125);
+        assert!(!after.live[2].hidden);
+        let text = fs::read_to_string(dir.join("usage.json")).unwrap();
+        assert!(!text.contains("cursor_models") && !text.contains("gemini-"));
         fs::remove_dir_all(dir).unwrap();
     }
 

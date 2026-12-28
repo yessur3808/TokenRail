@@ -54,6 +54,181 @@ class FeedTests(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.collector = sync.Collector(self.db)
 
+    def test_cursor_catalog_is_read_only_and_groups_variants(self):
+        with patch.object(feeds.subprocess, "run") as invoke:
+            invoke.return_value.stdout = b"""Available models
+
+auto - Auto (default)
+composer-2.5-fast - Composer Fast
+composer-2.5 - Composer
+claude-4.6-opus-low-thinking - Opus
+gpt-5.5-extra-high-fast - GPT high
+gemini-4-neon-low - Neon
+gemini-4-neon-high - Neon
+cursor-grok-4.5-high - Grok
+private@example.com - private
+Tip: use --model ...
+"""
+            self.assertEqual(
+                feeds.cursor_models("cursor-agent", self.root),
+                [
+                    "claude-opus-4-6",
+                    "composer-2.5",
+                    "default",
+                    "gemini-4-neon",
+                    "gpt-5.5",
+                    "grok-4.5",
+                ],
+            )
+            self.assertEqual(invoke.call_args.args[0], ["cursor-agent", "models"])
+            self.assertIs(invoke.call_args.kwargs["stdin"], feeds.subprocess.DEVNULL)
+            invoke.return_value.stdout = b"not signed in - login"
+            self.assertFalse(feeds.cursor_models("cursor-agent", self.root))
+            invoke.side_effect = TimeoutError
+            self.assertFalse(feeds.cursor_models("cursor-agent", self.root))
+
+    def test_cursor_catalog_recovery_and_ledger_isolation(self):
+        sync.atom(sync.STATE, {})
+        report = {}
+        with (
+            patch.object(
+                feeds,
+                "cursor_models",
+                side_effect=[["composer-2.5"], [], ["gemini-4-neon"], []],
+            ) as probe,
+            patch.object(sync.time, "time", return_value=NOW) as clock,
+        ):
+
+            def check():
+                sync.update_accounts(
+                    cursor_cli="cursor-agent",
+                    cursor_ids=["extra", "not an id"],
+                    diagnostics=report,
+                )
+                self.assertEqual(sync.read_json(sync.STATE), {})
+                self.assertEqual(report["sources"], {})
+                return set(sync.read_json(self.root / "account-usage.json"))
+
+            first = {"Cursor · composer-2.5", "Cursor · extra"}
+            self.assertEqual(check(), first)
+            clock.return_value += 30
+            self.assertEqual(check(), first)
+            self.assertEqual(probe.call_count, 1)
+            clock.return_value += 30
+            (self.root / "refresh-request").touch()
+            self.assertEqual(check(), first)
+            self.assertTrue(report["cursor_catalog"]["retrying"])
+            clock.return_value += 300
+            self.assertEqual(check(), {"Cursor · gemini-4-neon", "Cursor · extra"})
+            clock.return_value += 7 * feeds.DAY
+            self.assertEqual(check(), {"Cursor · extra"})
+            self.assertEqual(probe.call_count, 4)
+
+    def test_cursor_runs_without_journals_replay_or_incomplete_lines(self):
+        folder = self.root / ".zeron/cursor-state/agents"
+        path = folder / "a/runs.ndjson"
+        path.parent.mkdir(parents=True)
+        today = sync.dt.datetime.now().astimezone().isoformat()
+        run = {
+            "agentId": "a",
+            "runId": "one",
+            "model": {"modelId": "gemini-4-neon-high"},
+            "endedAt": today,
+            "usage": {
+                "inputTokens": 12,
+                "outputTokens": 3,
+                "cacheReadTokens": 7,
+                "totalTokens": 15,
+            },
+        }
+        path.write_text(json.dumps(run) + "\n")
+        journal = self.root / ".zeron/profiles/fake/journals/a.jsonl"
+        journal.parent.mkdir(parents=True)
+        journal.write_text('{"usage":1}\n')
+        self.collector.scan()
+        self.assertFalse(self.collector.totals())
+        self.collector.scan(cursor_runs=folder)
+        self.assertFalse(self.collector.scanned["zeron"])
+        key = ("Cursor · gemini-4-neon", str(sync.TODAY))
+        self.assertEqual(self.collector.totals(), {key: [5, 3, 7, 0]})
+        mirror = self.root / ".cursor/agents/copy/runs.ndjson"
+        mirror.parent.mkdir(parents=True)
+        mirror.write_bytes(path.read_bytes())
+        run["runId"] = "two"
+        run["usage"]["totalTokens"] = 22
+        line = json.dumps(run)
+        with path.open("a") as f:
+            f.write(line[:30])
+        self.collector.scan(cursor_runs=folder)
+        self.assertEqual(self.collector.totals(), {key: [5, 3, 7, 0]})
+        with path.open("a") as f:
+            f.write(line[30:])
+        self.collector.scan(cursor_runs=folder)
+        self.collector.scan(cursor_runs=folder)
+        self.assertEqual(self.collector.totals(), {key: [17, 6, 14, 0]})
+        self.assertGreater(self.collector.last_activity[key[0]], 0)
+
+    def test_cursor_ide_attribution_stays_in_its_request_and_chat(self):
+        p = (
+            self.root
+            / "Library/Application Support/Cursor/User/globalStorage/state.vscdb"
+        )
+        p.parent.mkdir(parents=True)
+        now = sync.dt.datetime.now().astimezone().isoformat()
+
+        def write(k, obj):
+            con.execute(
+                "insert into cursorDiskKV values(?,?)",
+                ("bubbleId:" + k, json.dumps(obj)),
+            )
+
+        with sqlite3.connect(p) as con:
+            con.execute("create table cursorDiskKV(key,value)")
+            response = {
+                "createdAt": now,
+                "type": 2,
+                "requestId": "r",
+                "tokenCount": {"inputTokens": 5, "outputTokens": 2},
+            }
+            write("a:out", response)
+            write(
+                "a:in",
+                {
+                    "type": 1,
+                    "requestId": "r",
+                    "modelInfo": {"modelName": "composer-2.5-fast"},
+                },
+            )
+            write("b:out", response)
+            write("a:second", dict(response, modelId="claude-opus-5-5"))
+        con.close()
+        self.collector.scan()
+        self.assertEqual(
+            self.collector.totals(),
+            {
+                ("Cursor · " + name, str(sync.TODAY)): [5, 2, 0, 0]
+                for name in ("composer-2.5", "unspecified", "claude-opus-5-5")
+            },
+        )
+        with sqlite3.connect(p) as con:
+            write(
+                "b:in",
+                {
+                    "type": 1,
+                    "requestId": "r",
+                    "modelInfo": {"modelName": "gpt-6.3-astra"},
+                },
+            )
+        con.close()
+        self.collector.scan()
+        self.assertEqual(
+            self.collector.totals(),
+            {
+                ("Cursor · " + name, str(sync.TODAY)): [5, 2, 0, 0]
+                for name in ("composer-2.5", "gpt-6.3-astra", "claude-opus-5-5")
+            },
+        )
+
     def test_antigravity_per_family_and_tightest_window(self):
         names = [
             "Antigravity · " + k

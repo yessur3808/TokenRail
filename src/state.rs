@@ -23,6 +23,7 @@ pub struct State {
     pub pin: Option<usize>,
     /// Models and Token costs share a page so the same rows stay in view across tabs.
     pub costs_page: usize,
+    pub cursor_filter: bool,
     #[cfg(target_os = "macos")]
     pub detail: bool,
     #[cfg(target_os = "macos")]
@@ -141,9 +142,56 @@ impl State {
         sum
     }
 
-    /// Number of model list pages in Settings (shows all models, 5 per page).
+    pub fn browsing_cursor(&self) -> bool {
+        self.screen == Screen::Models
+            && self.cursor_filter
+            && self.db.settings.source == Source::Live
+    }
+
+    fn list_len(&self) -> usize {
+        if self.browsing_cursor() {
+            self.db.cursor_models.len()
+        } else {
+            self.db.models().len()
+        }
+    }
+
+    /// Resolve a displayed catalog row against the live draft by name, never by position.
+    pub fn listed(&self, index: usize) -> (&Model, Option<usize>) {
+        if !self.browsing_cursor() {
+            return (&self.db.models()[index], Some(index));
+        }
+        let choice = &self.db.cursor_models[index];
+        match self.db.live.iter().position(|m| m.name == choice.name) {
+            Some(i) => (&self.db.live[i], Some(i)),
+            None => (choice, None),
+        }
+    }
+
+    pub fn toggle_listed(&mut self, index: usize) -> Result<(), String> {
+        if index >= self.list_len() {
+            return Ok(());
+        }
+        let (model, tracked) = self.listed(index);
+        if let Some(i) = tracked {
+            return self.toggle_rail_visibility(i);
+        }
+        if self.db.live.len() >= 128 {
+            return Err("Remove a tracked model first".into());
+        }
+        let model = model.clone();
+        let i = self.db.live.len();
+        self.db.live.push(model);
+        if let Err(e) = self.toggle_rail_visibility(i) {
+            self.db.live.pop();
+            return Err(e);
+        }
+        self.removals.retain(|n| *n != self.db.live[i].name);
+        Ok(())
+    }
+
     pub fn costs_pages(&self) -> usize {
-        self.db.models().len().div_ceil(COSTS_PER_PAGE).max(1)
+        self.list_len().div_ceil(COSTS_PER_PAGE).max(1)
     }
 
     pub fn change_page(&mut self, dir: isize) {
@@ -154,7 +202,7 @@ impl State {
     /// Index range of models shown on the active model list page (includes hidden models).
     pub fn visible(&self) -> std::ops::Range<usize> {
         let start = self.costs_page * COSTS_PER_PAGE;
-        start..(start + COSTS_PER_PAGE).min(self.db.models().len())
+        start..(start + COSTS_PER_PAGE).min(self.list_len())
     }
 
     /// Toggles whether model `index` appears on the Rail (enforcing the max-8 rail cap).
@@ -418,6 +466,34 @@ mod rail_tests {
         assert_eq!(s.rail_summary(0).input, 30);
         assert_eq!(s.rail_summary(0).account.unwrap().used, 0.65);
         assert!(s.rail_name(0).is_empty());
+    }
+
+    #[test]
+    fn cursor_catalog_keeps_selection_stable_when_the_rail_is_full() {
+        let mut s = State {
+            screen: Screen::Models,
+            cursor_filter: true,
+            ..Default::default()
+        };
+        for i in 0..MAX_RAIL {
+            s.db.live.push(Model::new(format!("manual-{i}")));
+        }
+        let mut choice = imported("Cursor · gemini-4-neon", 0, 0);
+        choice.hidden = true;
+        s.db.cursor_models.push(choice);
+        assert!(s.toggle_listed(0).is_err());
+        assert_eq!(s.db.live.len(), MAX_RAIL);
+        assert!(s.listed(0).0.hidden);
+        s.db.live[1].hidden = true;
+        s.toggle_listed(0).unwrap();
+        assert_eq!(s.listed(0).1, Some(MAX_RAIL));
+        assert!(!s.listed(0).0.hidden);
+        s.toggle_listed(0).unwrap();
+        assert!(s.db.live[MAX_RAIL].hidden);
+        assert!(!s.db.live[0].hidden);
+        s.db.settings.source = Source::Manual;
+        assert!(!s.browsing_cursor());
+        assert!(s.visible().is_empty());
     }
 
     #[test]

@@ -234,6 +234,26 @@ fn run() -> Result<(), String> {
                 watched.len(),
                 if watched.len() == 1 { "" } else { "s" }
             );
+            if !db.cursor_models.is_empty() {
+                let tracked = db
+                    .cursor_models
+                    .iter()
+                    .filter(|m| db.live.iter().any(|row| row.name == m.name))
+                    .count();
+                println!(
+                    "Cursor       {} models · {} tracked",
+                    db.cursor_models.len(),
+                    tracked
+                );
+                for m in &db.cursor_models {
+                    let state = if db.live.iter().any(|row| row.name == m.name) {
+                        "tracked"
+                    } else {
+                        "available"
+                    };
+                    println!("  {}  {state}", m.name);
+                }
+            }
             for agent in capture::detected_agents() {
                 if agent.detected {
                     let joined: Vec<String> = agent

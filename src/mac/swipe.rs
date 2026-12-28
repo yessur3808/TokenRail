@@ -90,6 +90,10 @@ impl State {
             self.change_page(dir);
             return;
         }
+        if self.cursor_filter {
+            self.cursor_filter = false;
+            self.costs_page = 0;
+        }
         if let Action::Panel(panel) = action {
             self.panel = if self.panel == panel {
                 SettingsPanel::Rail

@@ -23,12 +23,21 @@ To add provider checks and automatic API cost estimates, use the following comma
 ```sh
 python3 -I tools/sync/schedule.py \
   --codex-cli "$(command -v codex)" \
+  --cursor-cli "$(command -v cursor-agent)" \
   --agy-cli "$(command -v agy)" \
   --grok-cli "$(command -v grok)" \
   --auto-pricing
 ```
 
 The scheduler copies `sync.py` and `feeds.py` to `~/.local/share/tokenrail-sync` and replaces its own `local.tokenrail.sync` job. Rerun the scheduling command with all desired flags after updating. Omit `--auto-pricing` to disable automatic quotes on the next pass. Open TokenRail and select **Live feed**.
+
+## Cursor models
+
+In **Live feed**, open **Settings → Models → Cursor**. Turn on a model and choose **Save changes**. The **Tracked** list includes existing rows and selected models. A shared Cursor account limit can group them on one ring. Turn off **Desktop → Group shared quotas** to see separate icons. The percentage still describes the account. Run `tokenrail agents` to list the models and `tokenrail status --verbose` to inspect tracked usage.
+
+- `--cursor-cli` runs the signed-in Cursor Agent CLI’s `models` command hourly. A manual refresh can update the catalog after one minute. Failed checks retry after five minutes and the last successful listing expires after seven days. Speed and reasoning variants share a base model. Auto appears as Auto when the run does not name the underlying model.
+- Discovery adds choices without recording usage or filling the ledger. The helper reads completed local run counters from `~/.cursor/agents` and supported records from Cursor’s IDE database. Activity outside these records may be absent. TokenRail keeps 30 days of history.
+- For a separate Cursor SDK host, append `--cursor-runs "/absolute/path/to/agents"` to the scheduling command. The helper reads only `*/runs.ndjson` under that directory. For example, `--cursor-runs "$HOME/.zeron/cursor-state/agents"` imports Cursor runs without enabling journal imports. Matching run IDs count once. To include other model IDs offered by your SDK, repeat `--cursor-model MODEL_ID` for each additional choice.
 
 ## Check the latest readings
 
