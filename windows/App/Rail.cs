@@ -1,4 +1,6 @@
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Text.Json;
 using Microsoft.Win32;
 
 namespace TokenRail;
@@ -34,6 +36,14 @@ sealed class Rail : Form
     Rectangle Cell(int i) => new(Vertical ? 0 : CellWidth * i, Vertical ? CellHeight * i : 0, CellWidth, CellHeight);
     Rectangle Gear => Vertical ? new(0, 2 * CellHeight, CellWidth, 36) : new(2 * CellWidth, 0, 36, CellHeight);
     protected override bool ShowWithoutActivation => true;
+
+    static readonly Dictionary<string, string[][]> iconColors = LoadIconColors();
+
+    static Dictionary<string, string[][]> LoadIconColors()
+    {
+        using var stream = typeof(Rail).Assembly.GetManifestResourceStream("Icons.colors.json")!;
+        return JsonSerializer.Deserialize<Dictionary<string, string[][]>>(stream)!;
+    }
 
     static Bitmap Asset(string name)
     {
@@ -303,7 +313,6 @@ sealed class Rail : Form
             var box = Cell((int)agent);
             int cx = box.X + (prefs.Compact ? CellWidth / 2 : 36);
             int cy = box.Y + (prefs.Compact ? 29 : CellHeight / 2);
-            var accent = agent == Agent.Claude ? Color.FromArgb(213, 108, 70) : Color.FromArgb(27, 143, 123);
             var (ratio, label) = prefs.For(agent).Limit(readings.GetValueOrDefault(agent)?.Tokens ?? default);
             if (label != "")
             {
@@ -315,9 +324,25 @@ sealed class Rail : Form
                     { StartCap = LineCap.Round, EndCap = LineCap.Round };
                 if (ratio > 0) g.DrawArc(arc, ring, -90, (float)Math.Min(1, ratio) * 360);
             }
-            using var fill = new SolidBrush(accent);
-            g.FillEllipse(fill, cx - 17, cy - 17, 34, 34);
-            g.DrawImage(mark, cx - 11, cy - 11, 22, 22);
+            if (prefs.ColoredIcons)
+            {
+                var name = agent == Agent.Claude ? "claude" : "openai";
+                var color = ColorTranslator.FromHtml(iconColors[name][0][dark ? 0 : 1]);
+                using var tint = new ImageAttributes();
+                tint.SetColorMatrix(new ColorMatrix {
+                    Matrix00 = 0, Matrix11 = 0, Matrix22 = 0,
+                    Matrix40 = color.R / 255f, Matrix41 = color.G / 255f, Matrix42 = color.B / 255f
+                });
+                g.DrawImage(mark, new Rectangle(cx - 13, cy - 13, 26, 26),
+                    0, 0, mark.Width, mark.Height, GraphicsUnit.Pixel, tint);
+            }
+            else
+            {
+                var accent = agent == Agent.Claude ? Color.FromArgb(213, 108, 70) : Color.FromArgb(27, 143, 123);
+                using var fill = new SolidBrush(accent);
+                g.FillEllipse(fill, cx - 17, cy - 17, 34, 34);
+                g.DrawImage(mark, cx - 11, cy - 11, 22, 22);
+            }
             var value = Value(agent);
             if (prefs.Compact)
                 Label(value.Text, ink, 14, new(box.X, box.Y + 52, CellWidth, 23), true);
@@ -336,7 +361,8 @@ sealed class Rail : Form
         _ = Handle;
         readings = scanner.Scan(roots, DateOnly.FromDateTime(DateTime.Today));
         if (readings[Agent.Claude].Tokens.Total != 820) throw new InvalidDataException("Fixture scan failed");
-        foreach (var view in new[] { prefs, prefs with { Compact = false, Layout = LayoutMode.Horizontal, Theme = Theme.Dark } })
+        foreach (var view in new[] { prefs, prefs with { ColoredIcons = false },
+            prefs with { Compact = false, Layout = LayoutMode.Horizontal, Theme = Theme.Dark } })
         {
             prefs = view;
             Place();

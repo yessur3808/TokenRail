@@ -30,13 +30,22 @@ done
 xdotool mousemove --window "$wid" 8 32
 sleep .6
 (( $(width) > 40 ))
-tokenrail desktop-data | python3 -c 'import json,sys; a=json.load(sys.stdin)["settings"]["appearance"]; assert a["tint"] == "System" and a["blur"] == 80'
+tokenrail desktop-data | python3 -c 'import json,sys; a=json.load(sys.stdin)["settings"]["appearance"]; assert a["tint"] == "System" and a["blur"] == 80 and not a["colored_icons"]'
 # Exercise live theme notifications without changing the runner's desktop.
 GSETTINGS_BACKEND=memory /usr/bin/python3 -I - /usr/bin/tokenrail <<'PYTHON'
 import sys
 sys.path.insert(0, "/usr/share/tokenrail")
 import cairo
-from rail import Gtk, Rail, ORB_DARK, ORB_LIGHT, meter_color
+from rail import Gtk, Rail, ORB_DARK, ORB_LIGHT, meter_color, ICONS, ICON_COLORS, GdkPixbuf, draw_glyph
+for icon in ICON_COLORS:
+    glyph = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(ICONS / (icon + ".svg")), 23, 23, True)
+    frames = set()
+    for light in (False, True):
+        for colored in (False, True):
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 46, 46)
+            draw_glyph(cairo.Context(surface), glyph, icon, light, colored)
+            frames.add(bytes(surface.get_data()))
+    assert len(frames) == 4, icon
 for light, palette in [(False, ORB_DARK), (True, ORB_LIGHT)]:
     for i, hue in enumerate(palette):
         assert meter_color(i / 2, light) == tuple((hue >> shift) & 255 for shift in (16, 8, 0))
@@ -73,7 +82,9 @@ assert orb_frame() == light_frame
 panel.destroy()
 PYTHON
 echo '{"appearance":{"tint":"Light","glass":false,"transparency":38,"blur":0}}' | tokenrail desktop-data apply >/dev/null
-tokenrail desktop-data | python3 -c 'import json,sys; assert json.load(sys.stdin)["settings"]["appearance"] == dict(tint="Light",glass=False,transparency=38,blur=0)'
+tokenrail desktop-data | python3 -c 'import json,sys; assert json.load(sys.stdin)["settings"]["appearance"] == dict(tint="Light",glass=False,transparency=38,blur=0,colored_icons=False)'
+echo '{"appearance":{"colored_icons":true}}' | tokenrail desktop-data apply >/dev/null
+tokenrail desktop-data | python3 -c 'import json,sys; assert json.load(sys.stdin)["settings"]["appearance"]["colored_icons"]'
 echo '{"minimal":false}' | tokenrail desktop-data apply >/dev/null
 echo '{"visibility":{"name":"claude-smoke","show":false}}' | tokenrail desktop-data apply | python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["rows"] and not d["settings"]["minimal"]'
 tokenrail status --verbose | grep 'hidden'

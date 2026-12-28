@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "3.0")
@@ -20,6 +21,8 @@ from desktop import Desktop, anchor, screens, snap
 
 ICONS = Path(__file__).parent / "icons"
 TRACES = json.loads((ICONS / "traces.json").read_text())
+# Each stop pairs colors for dark and light surfaces, shared with the Mac.
+ICON_COLORS = json.loads((ICONS / "colors.json").read_text())
 CSS = b"""
 #rail {background: transparent; color: #fafaff; font-size: 14px;}
 #rail button {background: none; border: none; box-shadow: none; color: #fafaff;
@@ -74,12 +77,38 @@ def meter_color(t, light):
                  for shift in (16, 8, 0))
 
 
+def draw_glyph(cr, glyph, icon, light, colored):
+    Gdk.cairo_set_source_pixbuf(cr, glyph, 12, 12)
+    stops = ICON_COLORS.get(icon) if colored else None
+    if not stops and (not light or icon == "TokenRail"):
+        cr.paint()
+        return
+    template = cr.get_source()
+    if not stops:
+        cr.set_source_rgb(.082, .098, .133)
+    else:
+        def rgb(pair):
+            value = int(pair[int(light)][1:], 16)
+            return tuple(((value >> shift) & 255) / 255 for shift in (16, 8, 0))
+
+        if len(stops) == 1:
+            cr.set_source_rgb(*rgb(stops[0]))
+        else:
+            gradient = cairo.LinearGradient(18, 16, 29, 31)
+            for i, stop in enumerate(stops):
+                gradient.add_color_stop_rgb(i / (len(stops) - 1), *rgb(stop))
+            cr.set_source(gradient)
+    cr.mask(template)
+
+
 def ring(row):
     key = row["id"].lower()
-    brands = ("claude", "gemini", "gpt", "codex", "grok", "ollama", "deepseek", "cursor")
-    icon = next((brand for brand in brands if brand in key), "TokenRail")
-    if icon in ("gpt", "codex"):
-        icon = "openai"
+    aliases = {"gpt": "openai", "codex": "openai", "anthropic": "claude", "gemma": "gemini",
+               "moonshot": "kimi", "sonar": "perplexity", "xai": "grok"}
+    # Pick a model before its host (Cursor can serve several families).
+    brands = ("claude", "gemini", *aliases, "openai", "grok", "ollama", "deepseek",
+              "devin", "kimi", "perplexity", "cursor")
+    icon = next((aliases.get(brand, brand) for brand in brands if brand in key), "TokenRail")
     badge = "antigravity-color" if key.startswith("antigravity · ") else (
         "cursor" if key.startswith("cursor · ") and icon != "cursor" else None)
 
@@ -120,13 +149,8 @@ def ring(row):
             cr.arc(23 + 19.5 * math.sin(angle), 23 - 19.5 * math.cos(angle),
                    .80 + growth * amount, 0, math.tau)
             cr.fill()
-        Gdk.cairo_set_source_pixbuf(cr, glyph, 12, 12)
-        if light and icon != "TokenRail":
-            template = cr.get_source()
-            cr.set_source_rgb(.082, .098, .133)
-            cr.mask(template)
-        else:
-            cr.paint()
+        style = rail.preview or rail.data["settings"]["appearance"]
+        draw_glyph(cr, glyph, icon, light, style["colored_icons"])
         if corner:
             cr.set_source_rgb(.16, .17, .2)
             cr.arc(9, 37, 9, 0, math.tau)
@@ -841,6 +865,8 @@ class Rail(Gtk.ApplicationWindow):
                                   "Docking, monitor selection, fullscreen hiding\n"
                                   "and the global shortcut require an X11 session.", xalign=0))
         self.preview = dict(prefs["appearance"])
+        colors = Gtk.CheckButton(label="Colored model icons", active=self.preview["colored_icons"])
+        options.add(colors)
         glass = Gtk.CheckButton(label="Glass background", active=self.preview["glass"])
         options.add(glass)
         tint_row = box()
@@ -869,11 +895,13 @@ class Rail(Gtk.ApplicationWindow):
             enabled = glass.get_active()
             line.set_sensitive(enabled and self.transparent)
             blur.set_sensitive(enabled)
+            self.preview["colored_icons"] = colors.get_active()
             self.preview.update(glass=enabled, tint=tint.get_active_id(), transparency=int(opacity.get_value()))
             if self.can_blur:
                 self.preview["blur"] = (prefs["appearance"]["blur"] or 80) if blur.get_active() else 0
             self.update_glass()
 
+        colors.connect("toggled", preview)
         tint.connect("changed", preview)
         glass.connect("toggled", preview)
         opacity.connect("value-changed", preview)

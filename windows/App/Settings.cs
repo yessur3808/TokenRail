@@ -96,9 +96,10 @@ sealed class Settings : Form
         var choices = screens.Select((s, i) => $"Display {i + 1} · {s.Bounds.Width} × {s.Bounds.Height}").Prepend("Primary display").ToArray();
         var display = Choice(rail, 154, "Monitor", choices, Array.FindIndex(screens, s => s.DeviceName == prefs.Display) + 1);
         var position = Number(rail, 189, "Along edge (%)", prefs.Position, 100);
-        var compact = Toggle(231, "Minimal view", prefs.Compact);
-        var fold = Toggle(264, "Fold into an orb when the pointer leaves", prefs.Fold);
-        var notify = Toggle(297, "Notify at 80% and 100% of a daily limit", prefs.Notify);
+        var compact = Toggle(222, "Minimal view", prefs.Compact);
+        var colors = Toggle(250, "Colored model icons", prefs.ColoredIcons);
+        var fold = Toggle(278, "Fold into an orb when the pointer leaves", prefs.Fold);
+        var notify = Toggle(306, "Notify at 80% and 100% of a daily limit", prefs.Notify);
 
         Func<Budget> Costs(Agent agent, string title)
         {
@@ -122,7 +123,7 @@ sealed class Settings : Form
             var next = new Preferences((Theme)theme.SelectedIndex, (LayoutMode)layout.SelectedIndex,
                 (Edge)edge.SelectedIndex, (int)position.Value,
                 display.SelectedIndex == 0 ? "" : screens[display.SelectedIndex - 1].DeviceName,
-                (Metric)metric.SelectedIndex, compact.Checked, fold.Checked, notify.Checked, claude(), codex());
+                (Metric)metric.SelectedIndex, compact.Checked, fold.Checked, notify.Checked, claude(), codex(), colors.Checked);
             foreach (Agent agent in Enum.GetValues<Agent>())
                 if (next.For(agent) is { Dollars: > 0, Priced: false })
                 {

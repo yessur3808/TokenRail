@@ -18,7 +18,8 @@ bundled Rust CLI. The ledger and meter history live under
 - **Usage** shows daily tokens and costs for the selected source, including
   hidden models. Switch the chart between tokens and cost. Hover over a bar
   for its date and totals. Forecasts need three completed days with costs.
-- **Style** includes Minimal view and Icons only. The smart orb speeds up
+- **Style** includes Minimal view, Icons only and **Colored model icons**.
+  The optional icon colors follow the selected tint. The smart orb speeds up
   with the fullest visible meter, turns amber at 80% and red at 100%.
   Disabling GTK animations keeps it still. Blur requires KWin on X11 with
   `xprop`. Other desktops use tinted or opaque backgrounds.

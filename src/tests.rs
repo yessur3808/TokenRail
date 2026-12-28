@@ -492,6 +492,7 @@ fn settings_segments_and_tabs_animate_smoothly() {
         HoverTarget::Quit,
         HoverTarget::AddModel,
         HoverTarget::ResetStyle,
+        HoverTarget::ColoredIcons,
         HoverTarget::Remove,
         HoverTarget::CostRow(1),
         HoverTarget::ModelEdit(1),
@@ -1595,10 +1596,12 @@ fn older_settings_gain_glass_and_solid_preserves_slider_values() {
     let legacy: Appearance =
         serde_json::from_str(r#"{"glass":true,"transparency":38,"blur":95}"#).unwrap();
     assert_eq!(legacy.tint, Tint::System);
+    assert!(!legacy.colored_icons);
     assert_eq!((legacy.transparency, legacy.blur), (38, 95));
     assert!((0.0..1.0).contains(&old.appearance.opacity()));
     old.appearance = Appearance {
         tint: Tint::Light,
+        colored_icons: true,
         glass: false,
         transparency: 73,
         blur: 12,
@@ -1610,6 +1613,45 @@ fn older_settings_gain_glass_and_solid_preserves_slider_values() {
     assert!((saved.appearance.opacity() - 0.27).abs() < 1e-6);
     saved.appearance.transparency = 255;
     assert!((saved.appearance.opacity() - 0.20).abs() < 1e-6);
+}
+
+#[test]
+fn colored_icons_preview_reverses_and_saves_without_changing_the_rail() {
+    let mut saved = sample_store(100);
+    let mut draft = State::load(saved.clone(), 100);
+    let size = resting_size(&draft);
+    draft.screen = Screen::Style;
+    let mut anim = Anim::at_dot();
+    anim.sync(&draft);
+    assert_eq!(anim.colored_icons_t.value, 0.);
+    draft.db.settings.appearance.colored_icons = true;
+    anim.sync(&draft);
+    anim.step(1. / 30.);
+    let progress = anim.colored_icons_t.value;
+    assert!(progress > 0. && progress < 1.);
+    draft.db.settings.appearance = Appearance::default();
+    anim.sync(&draft);
+    assert_eq!(anim.colored_icons_t.value, progress);
+    for _ in 0..180 {
+        if !anim.step(1. / 120.) {
+            break;
+        }
+    }
+    assert_eq!(anim.colored_icons_t.value, 0.);
+    assert!(anim.is_idle());
+
+    anim.reduce_motion = true;
+    draft.db.settings.appearance.colored_icons = true;
+    anim.sync(&draft);
+    assert_eq!(anim.colored_icons_t.value, 1.);
+    assert!(!saved.settings.appearance.colored_icons);
+    draft.save_into(&mut saved);
+    let restored = State::load(
+        serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap(),
+        100,
+    );
+    assert!(restored.db.settings.appearance.colored_icons);
+    assert_eq!(resting_size(&restored), size);
 }
 
 #[test]

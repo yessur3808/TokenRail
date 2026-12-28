@@ -10,6 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="../Core/Core.csproj" />
     <EmbeddedResource Include="claude.png;openai.png" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../icons/colors.json" LogicalName="Icons.colors.json" />
     <EmbeddedResource Include="../../icons/LICENSE" LogicalName="Icons.LICENSE" />
     <EmbeddedResource Include="../../icons/orb.png" LogicalName="orb.png" />
     <EmbeddedResource Include="../../icons/orb-light.png" LogicalName="orb-light.png" />

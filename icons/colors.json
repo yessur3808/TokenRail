@@ -1,0 +1,12 @@
+{
+  "claude":     [["#ff966d", "#b44824"]],
+  "openai":     [["#53dfb7", "#00745c"]],
+  "gemini":     [["#ff879f", "#bd285e"], ["#bd96ff", "#7231cd"], ["#73baff", "#125bd2"]],
+  "deepseek":   [["#7aabff", "#194fd3"]],
+  "devin":      [["#65d6ff", "#006988"]],
+  "grok":       [["#a5b5ff", "#4947ac"]],
+  "kimi":       [["#ffbb5e", "#984b00"]],
+  "ollama":     [["#b1e48d", "#396c19"]],
+  "perplexity": [["#58dada", "#006d75"]],
+  "cursor":     [["#8cdffb", "#076382"]]
+}

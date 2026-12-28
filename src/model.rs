@@ -228,6 +228,7 @@ pub enum Tint {
 #[serde(default)]
 pub struct Appearance {
     pub tint: Tint,
+    pub colored_icons: bool,
     pub glass: bool,
     pub transparency: u8,
     pub blur: u8,
@@ -236,6 +237,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             tint: Tint::System,
+            colored_icons: false,
             glass: true,
             transparency: 55,
             blur: 80,

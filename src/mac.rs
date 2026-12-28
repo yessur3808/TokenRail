@@ -256,7 +256,11 @@ const UPDATE_PILL_RECT: NSRect = NSRect::new(NSPoint::new(16.0, 426.0), NSSize::
 const QUIT_BTN_RECT: NSRect = NSRect::new(NSPoint::new(294.0, 426.0), NSSize::new(86.0, 30.0));
 const ADD_BTN_MODELS: NSRect = NSRect::new(NSPoint::new(308.0, 96.0), NSSize::new(72.0, 26.0));
 const ADD_BTN_COSTS: NSRect = NSRect::new(NSPoint::new(284.0, 95.0), NSSize::new(96.0, 28.0));
-const RESET_STYLE_RECT: NSRect = NSRect::new(NSPoint::new(122.0, 412.0), NSSize::new(152.0, 32.0));
+const ICON_STYLE_RECT: NSRect = NSRect::new(
+    NSPoint::new(SETTINGS_PAD, 376.0),
+    NSSize::new(SETTINGS_CONTENT_W, 42.0),
+);
+const RESET_STYLE_RECT: NSRect = NSRect::new(NSPoint::new(122.0, 426.0), NSSize::new(152.0, 30.0));
 const BACK_BTN_RECT: NSRect = NSRect::new(NSPoint::new(16.0, 13.0), NSSize::new(68.0, 26.0));
 
 struct EditLayout {
@@ -366,6 +370,7 @@ enum Action {
     Style,
     Slide(Slider),
     ResetStyle,
+    ColoredIcons,
     Refresh,
     Pin(usize),
     Page(isize),
@@ -831,7 +836,9 @@ impl Rail {
                             new_hover_target = HoverTarget::Quit;
                         }
                     } else if s.screen == Screen::Style {
-                        if contains(RESET_STYLE_RECT, lx, ly) {
+                        if contains(ICON_STYLE_RECT, lx, ly) {
+                            new_hover_target = HoverTarget::ColoredIcons;
+                        } else if s.error.is_empty() && contains(RESET_STYLE_RECT, lx, ly) {
                             new_hover_target = HoverTarget::ResetStyle;
                         }
                     } else if s.screen == Screen::Models {
@@ -1396,6 +1403,7 @@ impl Rail {
             }
             Action::Slide(_) => return,
             Action::ResetStyle => s.db.settings.appearance = Default::default(),
+            Action::ColoredIcons => s.db.settings.appearance.colored_icons ^= true,
             Action::SetDetail(detail) => s.detail = detail,
             Action::Edit(i) => {
                 if matches!(before, Screen::Models | Screen::Costs) {

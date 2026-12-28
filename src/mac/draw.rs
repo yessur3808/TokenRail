@@ -1,5 +1,7 @@
 //! Fluid AppKit vector rendering driven by the on-demand spring engine.
 mod extras;
+mod icons;
+pub use icons::Icons;
 mod trace;
 use super::*;
 use crate::{
@@ -424,74 +426,6 @@ fn source_badge(name: &str, provider_id: &str) -> Option<&'static str> {
         "Cursor" if provider_id != "cursor" => Some("Cursor"),
         "Antigravity" if provider_id != "antigravity" => Some("Antigravity"),
         _ => None,
-    }
-}
-
-macro_rules! asset {
-    ($name:literal) => {
-        include_bytes!(concat!("../../icons/", $name, ".svg")).as_slice()
-    };
-}
-
-#[derive(Default)]
-pub struct Icons(HashMap<(&'static str, bool), Retained<NSImage>>);
-
-impl Icons {
-    fn draw(&mut self, name: &str, x: f64, y: f64, d: f64, alpha: f64) {
-        if alpha <= 0.004 {
-            return;
-        }
-        let (id, c) = provider(name);
-        let bytes = match id {
-            "openai" => asset!("openai"),
-            "cursor" => asset!("cursor"),
-            "antigravity" => asset!("antigravity-color"),
-            "grok" => asset!("grok"),
-            "claude" => asset!("claude"),
-            "devin" => asset!("devin"),
-            "gemini" => asset!("gemini"),
-            "deepseek" => asset!("deepseek"),
-            "kimi" => asset!("kimi"),
-            "ollama" => asset!("ollama"),
-            "perplexity" => asset!("perplexity"),
-            _ => &[][..],
-        };
-        // Only tint the monochrome templates. Keep the multicolor agent
-        // mark identical in both modes.
-        let key = (id, is_light() && id != "antigravity");
-        if !bytes.is_empty() && !self.0.contains_key(&key) {
-            let data = if key.1 {
-                let svg = String::from_utf8_lossy(bytes).replace("#ffffff", "#151922");
-                NSData::with_bytes(svg.as_bytes())
-            } else {
-                NSData::with_bytes(bytes)
-            };
-            if let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) {
-                self.0.insert(key, img);
-            }
-        }
-        if let Some(img) = self.0.get(&key) {
-            unsafe {
-                img.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
-                    rect(x - d / 2.0, y - d / 2.0, d, d),
-                    NSRect::ZERO,
-                    NSCompositingOperation::SourceOver,
-                    alpha.clamp(0.0, 1.0),
-                    true,
-                    None,
-                )
-            }
-        } else {
-            mid_a(
-                &name.chars().take(1).collect::<String>().to_uppercase(),
-                x,
-                y,
-                d * 0.86,
-                c,
-                alpha,
-                d,
-            )
-        }
     }
 }
 
@@ -1440,7 +1374,14 @@ impl Canvas<'_> {
             );
             let diameter = if prefs.minimal { 24. } else { 16. };
             let fill = smoothstep(0.64, 0.98, phase);
-            self.icons.draw(&m.name, icon_x, cy, diameter, alpha * fill);
+            self.icons.draw(
+                &m.name,
+                icon_x,
+                cy,
+                diameter,
+                alpha * fill,
+                prefs.appearance.colored_icons,
+            );
             if phase > 0. && phase < 1. && !a.reduce_motion {
                 let size = if provider_id.is_empty() {
                     if prefs.minimal { 37. } else { 30. }
@@ -1457,7 +1398,7 @@ impl Canvas<'_> {
                     let by = cy + 14.0;
                     circle_a(bx, by, 10.5, SURFACE, alpha);
                     circle_a(bx, by, 9.0, Color(0x303138, 0xffffff), alpha);
-                    self.icons.draw(agent, bx, by, 13.0, alpha);
+                    self.icons.draw(agent, bx, by, 13.0, alpha, false);
                 }
                 if compact {
                     continue;
@@ -1924,6 +1865,7 @@ impl Canvas<'_> {
                     oy + 62.0,
                     18.0,
                     edit_header_a,
+                    s.db.settings.appearance.colored_icons,
                 );
                 let (title, agent) = m.display_labels();
                 text_w(
@@ -2222,7 +2164,7 @@ impl Canvas<'_> {
 
                 // Card 2: Glass tuning sliders
                 card_a(
-                    rect(ox + SETTINGS_PAD, oy + 232.0, SETTINGS_CONTENT_W, 144.0),
+                    rect(ox + SETTINGS_PAD, oy + 232.0, SETTINGS_CONTENT_W, 116.0),
                     13.0,
                     alpha,
                 );
@@ -2231,15 +2173,15 @@ impl Canvas<'_> {
                         Slider::Transparency,
                         "Transparency",
                         style.transparency,
-                        252.0,
+                        248.0,
                     ),
-                    (Slider::Blur, "Glass blur", style.blur, 324.0),
+                    (Slider::Blur, "Glass blur", style.blur, 306.0),
                 ]
                 .into_iter()
                 .enumerate()
                 {
                     if idx == 1 {
-                        inset_line_a(ox + 30.0, oy + 304.0, 336.0, alpha);
+                        inset_line_a(ox + 30.0, oy + 290.0, 336.0, alpha);
                     }
                     let value = value.min(slider.limit());
                     let f = f64::from(value) / f64::from(slider.limit());
@@ -2277,7 +2219,7 @@ impl Canvas<'_> {
                         true,
                     );
                     let x = ox + Slider::INSET;
-                    let cy = oy + y + 29.0;
+                    let cy = oy + y + 24.0;
                     rounded_a(
                         rect(x, cy - 2.5, Slider::LENGTH, 5.0),
                         2.5,
@@ -2329,7 +2271,7 @@ impl Canvas<'_> {
                 text_w(
                     hint,
                     ox + anim::SETTINGS_WIDTH * 0.5,
-                    oy + 394.0,
+                    oy + 362.0,
                     11.5,
                     W_REGULAR,
                     DIM,
@@ -2339,6 +2281,42 @@ impl Canvas<'_> {
                     false,
                 );
 
+                // Keep the sample marks in sync with the switch, even on an empty rail.
+                let icons = rect(
+                    ox + ICON_STYLE_RECT.origin.x,
+                    oy + ICON_STYLE_RECT.origin.y,
+                    ICON_STYLE_RECT.size.width,
+                    ICON_STYLE_RECT.size.height,
+                );
+                let cy = icons.origin.y + icons.size.height * 0.5;
+                card_a(icons, 13.0, alpha);
+                row_hover_a(icons, 13.0, a.icons_hover.value, alpha);
+                text_w(
+                    "Colored model icons",
+                    ox + 30.,
+                    cy,
+                    12.5,
+                    W_MEDIUM,
+                    TEXT,
+                    alpha,
+                    0.,
+                    196.,
+                    false,
+                );
+                let t = a.colored_icons_t.value.clamp(0., 1.);
+                for (i, name) in ["Claude", "OpenAI", "Gemini"].iter().enumerate() {
+                    let x = ox + 254. + i as f64 * 26.;
+                    self.icons.draw(name, x, cy, 18., alpha * (1. - t), false);
+                    self.icons.draw(name, x, cy, 18., alpha * t, true);
+                }
+                toggle_switch(ox + 332., cy - 10., t, alpha);
+                if interactive {
+                    self.hit(icons, Action::ColoredIcons);
+                }
+                // A save error takes the place of Restore defaults.
+                if !s.error.is_empty() {
+                    return;
+                }
                 let reset = rect(
                     ox + RESET_STYLE_RECT.origin.x,
                     oy + RESET_STYLE_RECT.origin.y,
@@ -3255,7 +3233,14 @@ impl Canvas<'_> {
                 Color(0xffffff, 0x151922),
                 opacity * if light { 0.055 } else { 0.075 },
             );
-            self.icons.draw(&m.name, x + 43.0, y, 18.0, opacity);
+            self.icons.draw(
+                &m.name,
+                x + 43.0,
+                y,
+                18.0,
+                opacity,
+                s.db.settings.appearance.colored_icons,
+            );
 
             let (name, agent) = m.display_labels();
             let sub = if !agent.is_empty() {
@@ -3387,6 +3372,7 @@ impl Canvas<'_> {
                 y,
                 15.0,
                 row_alpha * (0.38 + 0.62 * enabled_t),
+                prefs.appearance.colored_icons,
             );
             circle_a(
                 ox + 40.5 + row_dx,

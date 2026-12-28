@@ -10,7 +10,8 @@ enum Metric { LimitOrTokens, Tokens, Cost }
 
 record Preferences(Theme Theme = Theme.System, LayoutMode Layout = LayoutMode.Vertical,
     Edge Edge = Edge.Right, int Position = 50, string Display = "", Metric Metric = Metric.LimitOrTokens,
-    bool Compact = true, bool Fold = true, bool Notify = true, Budget? Claude = null, Budget? Codex = null)
+    bool Compact = true, bool Fold = true, bool Notify = true, Budget? Claude = null, Budget? Codex = null,
+    bool ColoredIcons = false)
 {
     public Budget For(Agent agent) => (agent == Agent.Claude ? Claude : Codex) ?? new();
 
@@ -99,7 +100,7 @@ static class Program
         try
         {
             var path = Path.Combine(temp.FullName, "settings.json");
-            var prefs = new Preferences(Theme: Theme.Light, Claude: new Budget(1000));
+            var prefs = new Preferences(Theme: Theme.Light, Claude: new Budget(1000), ColoredIcons: true);
             prefs.Save(path);
             if (Preferences.Load(path) != prefs) return 2;
             var shortcut = Path.Combine(temp.FullName, "Start Menu");

@@ -223,6 +223,7 @@ pub enum HoverTarget {
     Quit,
     AddModel,
     ResetStyle,
+    ColoredIcons,
     Remove,
     CostRow(usize),
     ModelEdit(usize),
@@ -262,6 +263,7 @@ pub struct Anim {
     pub detail_t: Spring,
     pub auto_capture_t: Spring,
     pub verbose_t: Spring,
+    pub colored_icons_t: Spring,
     pub minimal_t: Spring,
 
     // Costs page transition
@@ -291,6 +293,7 @@ pub struct Anim {
     pub quit_hover: Spring,
     pub add_hover: Spring,
     pub reset_hover: Spring,
+    pub icons_hover: Spring,
     pub remove_hover: Spring,
     pub row_enabled: [Spring; COSTS_PER_PAGE],
     pub cost_row_hover: [Spring; COSTS_PER_PAGE],
@@ -337,6 +340,7 @@ impl Anim {
             detail_t: Spring::new(0.0, 0.30, 0.94, 0.0012),
             auto_capture_t: Spring::new(0.0, 0.26, 0.94, 0.0015),
             verbose_t: Spring::new(0.0, 0.26, 0.94, 0.0015),
+            colored_icons_t: Spring::new(0.0, 0.26, 1.0, 0.0015),
             minimal_t: Spring::new(0.0, 0.26, 0.94, 0.0015),
             page_swap: Spring::new(1.0, 0.28, 1.0, 0.0012),
             page_dir: 1.0,
@@ -360,6 +364,7 @@ impl Anim {
             quit_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
             add_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
             reset_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
+            icons_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
             remove_hover: Spring::new(0.0, 0.20, 1.0, 0.0015),
             row_enabled: [Spring::new(0.0, 0.26, 0.94, 0.0015); COSTS_PER_PAGE],
             cost_row_hover: [Spring::new(0.0, 0.20, 1.0, 0.0015); COSTS_PER_PAGE],
@@ -401,6 +406,8 @@ impl Anim {
             .set_target(hit(target == HoverTarget::Quit), 0.20, 1.0);
         self.add_hover
             .set_target(hit(target == HoverTarget::AddModel), 0.20, 1.0);
+        self.icons_hover
+            .set_target(hit(target == HoverTarget::ColoredIcons), 0.20, 1.0);
         self.reset_hover
             .set_target(hit(target == HoverTarget::ResetStyle), 0.20, 1.0);
         self.remove_hover
@@ -562,7 +569,14 @@ impl Anim {
             _ => None,
         };
         if in_settings {
-            if !is_settings(prev_screen) && self.settings_alpha.value < 0.08 {
+            let entering = !is_settings(prev_screen) && self.settings_alpha.value < 0.08;
+            let icons = if style.colored_icons { 1.0 } else { 0.0 };
+            if entering || self.reduce_motion {
+                self.colored_icons_t.snap(icons);
+            } else {
+                self.colored_icons_t.set_target(icons, 0.26, 1.0);
+            }
+            if entering {
                 self.settings_curr = screen;
                 self.settings_prev = None;
                 self.settings_swap.snap(1.0);
@@ -715,6 +729,7 @@ impl Anim {
         active |= self.detail_t.step(dt);
         active |= self.auto_capture_t.step(dt);
         active |= self.verbose_t.step(dt);
+        active |= self.colored_icons_t.step(dt);
         active |= self.minimal_t.step(dt);
         active |= self.page_swap.step(dt);
         for i in 0..MAX_RAIL {
@@ -748,6 +763,7 @@ impl Anim {
         active |= self.quit_hover.step(dt);
         active |= self.add_hover.step(dt);
         active |= self.reset_hover.step(dt);
+        active |= self.icons_hover.step(dt);
         active |= self.remove_hover.step(dt);
 
         if self.card_open.is_settled() && self.card_open.value <= 0.001 {
@@ -784,6 +800,7 @@ impl Anim {
             && self.detail_t.is_settled()
             && self.auto_capture_t.is_settled()
             && self.verbose_t.is_settled()
+            && self.colored_icons_t.is_settled()
             && self.minimal_t.is_settled()
             && self.page_swap.is_settled()
             && self.ring_frac.iter().all(Spring::is_settled)
@@ -808,6 +825,7 @@ impl Anim {
             && self.quit_hover.is_settled()
             && self.add_hover.is_settled()
             && self.reset_hover.is_settled()
+            && self.icons_hover.is_settled()
             && self.remove_hover.is_settled()
     }
 
