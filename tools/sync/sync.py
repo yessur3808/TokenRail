@@ -86,15 +86,54 @@ def readonly(p):
     return sqlite3.connect(p.as_uri() + "?mode=ro", uri=True, timeout=1)
 
 
+def cursor_counts(usage):
+    v = counts(usage)
+    if usage.get("totalTokens") == sum(v[:2]) and v[0] >= sum(v[2:]):
+        return (v[0] - sum(v[2:]), *v[1:])
+    return v
+
+
+def cursor_label(label):
+    prefix = "Cursor · "
+    if label.startswith(prefix):
+        return prefix + feeds.cursor_base(label.removeprefix(prefix))
+    return label
+
+
 class Collector:
-    def __init__(self, db):
+    def __init__(self, db, *, verify=False):
         self.db = db
+        self.verify = verify
         db.executescript("""
         CREATE TABLE IF NOT EXISTS events(eid TEXT PRIMARY KEY,src TEXT,sid TEXT,label TEXT,d INT,
             inp INT,outp INT,cache INT,writes INT,secondary INT) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS coverage ON events(src,sid,d,secondary);
         CREATE TABLE IF NOT EXISTS activity(eid TEXT PRIMARY KEY, ts INT) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS files(k TEXT PRIMARY KEY,stamp TEXT,pos INT,ctx TEXT,seen INT);
+        CREATE TABLE IF NOT EXISTS cursor_requests(
+            eid TEXT PRIMARY KEY, rid TEXT NOT NULL, ide INT NOT NULL
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS cursor_by_request ON cursor_requests(rid);
+        -- An SDK run can summarize several IDE bubbles. Match one run to
+        -- the entire request in the same agent, never to a partial sum.
+        CREATE TEMP VIEW IF NOT EXISTS mirrored_requests AS
+        WITH records AS (
+            SELECT *, CASE WHEN ide=1 THEN -1 ELSE 1 END AS sign
+            FROM cursor_requests JOIN events USING(eid) LEFT JOIN activity USING(eid)
+        )
+        SELECT rid FROM records GROUP BY rid
+        HAVING sum(ide=0)=1 AND sum(ide)>0 AND count(ts)=count(*)
+           AND min(label)=max(label) AND min(d)=max(d)
+           AND abs(max(CASE WHEN ide=0 THEN ts END)-max(CASE WHEN ide=1 THEN ts END))<=60
+           AND sum(sign*inp)=0 AND sum(sign*outp)=0
+           AND sum(sign*cache)=0 AND sum(sign*writes)=0;
+        -- Both usage and tiered pricing must see exactly the same events.
+        CREATE TEMP VIEW IF NOT EXISTS counted_events AS
+        SELECT * FROM events e
+        WHERE (secondary=0 OR NOT EXISTS (
+            SELECT 1 FROM events n WHERE n.src=e.src AND n.sid=e.sid AND n.d=e.d AND n.secondary=0))
+          AND eid NOT IN (SELECT eid FROM cursor_requests
+                          WHERE ide=1 AND rid IN (SELECT rid FROM mirrored_requests));
         """)
         self.errors = collections.Counter()
         self.scanned = collections.Counter()
@@ -128,11 +167,26 @@ class Collector:
         self.new_day = db.execute("DELETE FROM events WHERE d<?", (START,)).rowcount
         if self.new_day:
             db.execute("DELETE FROM activity WHERE eid NOT IN (SELECT eid FROM events)")
+            db.execute(
+                "DELETE FROM cursor_requests WHERE eid NOT IN (SELECT eid FROM events)"
+            )
         db.execute("DELETE FROM files WHERE seen<?", (START,))
 
     def timed(self, src, sid, uid, m, timestamp, v):
         ts = unix_seconds(timestamp)
         self.put(src, sid, uid, m, day(ts), v, ts=ts)
+
+    def cursor_event(self, agent, uid, request, name, timestamp, usage, *, ide):
+        if not agent or not uid:
+            return
+        sid = key(agent)
+        ts = unix_seconds(timestamp)
+        eid = self.put("cursor", sid, uid, name, day(ts), cursor_counts(usage), ts=ts)
+        if eid and isinstance(request, str) and request.strip():
+            self.db.execute(
+                "INSERT OR IGNORE INTO cursor_requests VALUES(?,?,?)",
+                (eid, key(sid, request), int(ide)),
+            )
 
     def put(self, src, sid, uid, m, d, v, secondary=False, *, ts=0):
         if (
@@ -142,14 +196,19 @@ class Collector:
         ):
             return
         label = NAMES.get(src, model(src)) + " · " + model(m)
+        if src == "cursor":
+            label = cursor_label(label)
         if len(label.encode()) > 155:
             return
         eid = key(src, uid, secondary)
         written = self.db.execute(
             """INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(eid) DO UPDATE SET inp=excluded.inp,outp=excluded.outp,
-          cache=excluded.cache,writes=excluded.writes,label=excluded.label
+          cache=excluded.cache,writes=excluded.writes,
+          label=CASE WHEN excluded.label='Cursor · unspecified' THEN label ELSE excluded.label END
           WHERE excluded.inp+excluded.outp+excluded.cache+excluded.writes > inp+outp+cache+writes
+             OR (src='cursor' AND cache+writes=0 AND excluded.cache+excluded.writes>0
+                 AND inp=excluded.inp+excluded.cache+excluded.writes AND outp=excluded.outp)
              OR (label='Cursor · unspecified' AND excluded.label != label AND
                  (excluded.inp,excluded.outp,excluded.cache,excluded.writes)=(inp,outp,cache,writes))""",
             (eid, src, sid, label, d, *v, int(secondary)),
@@ -163,6 +222,7 @@ class Collector:
                 (eid, ts, written),
             )
         self.changed = True
+        return eid
 
     def line(self, src, r, c, fid, stamp):
         sid = c.get("sid", fid)
@@ -271,17 +331,14 @@ class Collector:
                 ),
             )
         elif src == "cursor" and r.get("usage") and r.get("endedAt"):
-            u = r["usage"]
-            v = counts(u)
-            if u.get("totalTokens") == sum(v[:2]) and v[0] >= sum(v[2:]):
-                v = (v[0] - sum(v[2:]), *v[1:])
-            self.timed(
-                src,
-                key(r["agentId"]),
+            self.cursor_event(
+                r["agentId"],
                 r["runId"],
-                feeds.cursor_base(model(r.get("model") or r.get("modelId"))),
+                r.get("requestId"),
+                r.get("model") or r.get("modelId"),
                 r["endedAt"],
-                v,
+                r["usage"],
+                ide=False,
             )
         elif src == "pi":
             if r.get("type") == "session":
@@ -368,14 +425,14 @@ class Collector:
         if day(st.st_mtime) < START or not st.st_size or p.is_symlink():
             return
         fid = key("responses-v2", str(p)) if src == "codex" else key(str(p))
-        # Revisit legacy run files once to recover model IDs and activity times.
+        # Replay v2 summaries once to recover skipped rewrites and link requests.
         if src == "cursor":
-            fid = key("cursor-runs-v2", str(p))
+            fid = key("cursor-runs-v3", str(p))
         row = self.db.execute(
             "SELECT stamp,pos,ctx FROM files WHERE k=?", (fid,)
         ).fetchone()
         stamp = f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"
-        if row and stamp == row[0]:
+        if row and stamp == row[0] and not (src == "cursor" and self.verify):
             return
         self.scanned[src] += 1
         c = {}
@@ -388,8 +445,10 @@ class Collector:
             self.document(src, json.loads(p.read_bytes()), fid)
         else:
             compressed = p.suffix == ".zst"
+            # Cursor replaces running summaries in place, even on file growth.
             if (
                 row
+                and src != "cursor"
                 and not compressed
                 and row[0].split(":")[0] == str(st.st_ino)
                 and st.st_size > row[1]
@@ -460,7 +519,7 @@ class Collector:
         p = HOME / "Library/Application Support/Cursor/User/globalStorage/state.vscdb"
         if not p.exists():
             return
-        fid = key("cursor-ide-v2", str(p))
+        fid = key("cursor-ide-v3", str(p))
         stamp = str(
             [
                 (f.stat().st_size, f.stat().st_mtime_ns)
@@ -468,21 +527,23 @@ class Collector:
                 if f.exists()
             ]
         )
-        if self.db.execute(
-            "SELECT 1 FROM files WHERE k=? AND stamp=?", (fid, stamp)
-        ).fetchone():
+        if (
+            not self.verify
+            and self.db.execute(
+                "SELECT 1 FROM files WHERE k=? AND stamp=?", (fid, stamp)
+            ).fetchone()
+        ):
             return
         with contextlib.closing(readonly(p)) as db:
             # Some builds put the model only on the corresponding user request.
             # A chat can switch models, so never use a thread's latest selection.
             choices = collections.defaultdict(set)
             replies = []
-            for k, kind, request, m, t, i, o in db.execute("""
+            for k, kind, request, m, t, usage in db.execute("""
                 SELECT key,json_extract(value,'$.type'),json_extract(value,'$.requestId'),
                     coalesce(nullif(json_extract(value,'$.modelInfo.modelName'),''),
                         json_extract(value,'$.modelInfo.modelId'),json_extract(value,'$.modelId')),
-                    json_extract(value,'$.createdAt'),json_extract(value,'$.tokenCount.inputTokens'),
-                    json_extract(value,'$.tokenCount.outputTokens')
+                    json_extract(value,'$.createdAt'),json_extract(value,'$.tokenCount')
                 FROM cursorDiskKV WHERE key GLOB 'bubbleId:*' AND json_valid(value)
                 AND (json_extract(value,'$.type')=1 OR (json_extract(value,'$.type')=2
                   AND (json_extract(value,'$.tokenCount.inputTokens')>0
@@ -493,14 +554,16 @@ class Collector:
                     if sid and request and name != "unspecified":
                         choices[sid, request].add(name)
                 else:
-                    replies.append((sid, request, k, name, t, i, o))
-            for sid, request, k, name, t, i, o in replies:
+                    replies.append((sid, request, k, name, t, usage))
+            for sid, request, k, name, t, usage in replies:
                 candidates = choices.get((sid, request))
                 if name == "unspecified" and candidates and len(candidates) == 1:
                     name = next(iter(candidates))
                 try:
-                    self.timed("cursor", key(sid), k, name, t, (i or 0, o or 0, 0, 0))
-                except (OSError, TypeError, ValueError, OverflowError):
+                    self.cursor_event(
+                        sid, k, request, name, t, json.loads(usage), ide=True
+                    )
+                except (OSError, TypeError, ValueError, OverflowError, AttributeError):
                     self.errors["cursor IDE record"] += 1
         self.db.execute(
             "INSERT OR REPLACE INTO files VALUES(?,?,?,?,?)",
@@ -656,9 +719,7 @@ class Collector:
         self.last_activity.clear()
         for n, d, i, o, r, w, ts in self.db.execute("""
           SELECT label,d,sum(inp),sum(outp),sum(cache),sum(writes),max(ts)
-          FROM events e LEFT JOIN activity USING(eid)
-          WHERE secondary=0 OR NOT EXISTS
-          (SELECT 1 FROM events n WHERE n.src=e.src AND n.sid=e.sid AND n.d=e.d AND n.secondary=0)
+          FROM counted_events LEFT JOIN activity USING(eid)
           GROUP BY label,d ORDER BY d DESC,sum(inp+outp+cache+writes) DESC"""):
             totals[n, str(d)] = [i, o, r, w]
             if ts:
@@ -678,11 +739,41 @@ def snapshot(v):
     return result
 
 
+def migrate_cursor_rows(rows, prev, cur):
+    # Only touch labels owned by this importer. Renaming both the ledger and
+    # its checkpoint preserves manual corrections when we apply the next delta.
+    for old in list(prev):
+        name = cursor_label(old)
+        if name == old or old not in rows or name not in cur:
+            continue
+        alias = rows[old]
+        if name not in rows and name not in prev:
+            alias["name"] = name
+            rows[name] = rows.pop(old)
+            prev[name] = prev.pop(old)
+            continue
+        if name not in rows:
+            continue
+        target = rows[name]
+        if "hidden" in alias:
+            target.setdefault("hidden", alias["hidden"])
+        target["last_activity"] = max(
+            target.get("last_activity", 0), alias.get("last_activity", 0)
+        )
+        # If both rows already exist, prefer explicit base-model settings.
+        # Keep a conflicting override on its own row instead of overwriting it.
+        for field, empty in (("token_cap", 0), ("daily", 0.0), ("rates", [0.0] * 4)):
+            if target[field] == empty:
+                target[field] = alias[field]
+
+
 def merge(ledger, prev, cur):
     rows = {m["name"]: m for m in ledger["live"]}
     if len(rows) != len(ledger["live"]):
         raise ValueError("duplicate model names")
-    for name in dict.fromkeys([*cur, *prev]):
+    prev = prev.copy()
+    migrate_cursor_rows(rows, prev, cur)
+    for name in dict.fromkeys([*prev, *cur]):
         row = rows.get(name)
         if not row:
             if name not in cur or prev.get(name) == cur[name]:
@@ -711,14 +802,28 @@ def merge(ledger, prev, cur):
                     raise ValueError("usage overflow")
             if not any(u.values()):
                 row["days"].pop(d)
+        if row["days"] or name in cur:
+            continue
+        # Expiration removes measurements, not a saved rail selection.
+        # A corrected identity (e.g. unspecified -> named) is not expiry.
         if (
-            not row["days"]
-            and not row["daily"]
-            and not any(row["rates"])
-            and row["token_cap"] == 0
-            and name not in cur
+            name.startswith("Cursor · ")
+            and row.get("hidden") is False
+            and old
+            and all(int(d) < START for d in old)
         ):
-            ledger["live"].remove(row)
+            continue
+        # Retain custom settings unless they moved to the consolidated row.
+        base = cursor_label(name)
+        target = rows.get(base, {}) if base != name and base in cur else {}
+        if (
+            (row["daily"] and row["daily"] != target.get("daily"))
+            or (row["token_cap"] and row["token_cap"] != target.get("token_cap"))
+            or (any(row["rates"]) and row["rates"] != target.get("rates"))
+        ):
+            continue
+        ledger["live"].remove(row)
+        del rows[name]
     return ledger
 
 
@@ -1132,6 +1237,7 @@ def update_accounts(
     commands=None,
     cursor_cli=None,
     cursor_ids=(),
+    clear_catalog=False,
     snapshot_path=None,
     diagnostics=None,
 ):
@@ -1139,6 +1245,11 @@ def update_accounts(
         return False
     tracked = read_json(STATE)
     names = list(tracked)
+    # Selected rows may have no observations left in the rolling window.
+    for row in read_json(APP / "usage.json").get("live", []):
+        name = row["name"]
+        if name.startswith("Cursor · ") and name not in tracked:
+            names.append(name)
     now = int(time.time())
     force = consume_refresh()
     path = APP / "account-usage.json"
@@ -1171,13 +1282,21 @@ def update_accounts(
             )
         for task in tasks.values():
             native.update(task.result())
-        if catalog:
-            names.extend(name for name in catalog.result() if name not in tracked)
-    # Additional configured IDs can cover a host SDK with a different catalog.
+        choices = set(catalog.result()) if catalog else set()
+    # Discovery is independent of quota availability. Keep quota keys for
+    # older clients and for showing a shared reading before a model is pinned.
     for ident in cursor_ids:
-        name = "Cursor · " + feeds.cursor_base(ident)
-        if feeds.CURSOR_ID.fullmatch(ident) and name not in names:
-            names.append(name)
+        if feeds.CURSOR_ID.fullmatch(ident):
+            choices.add("Cursor · " + feeds.cursor_base(ident))
+    catalog_path = APP / "cursor-catalog.json"
+    listing = {"models": sorted(choices)}
+    changed = (
+        bool(cursor_cli or cursor_ids or clear_catalog)
+        and read_json(catalog_path) != listing
+    )
+    if changed:
+        atom(catalog_path, listing)
+    names.extend(sorted(choices.difference(names)))
     now = int(time.time())
     fallback = {}
     if include_zeron or snapshot_path:
@@ -1221,7 +1340,7 @@ def update_accounts(
     if diagnostics is not None:
         diagnostics.update(sources=origins, quota_disagreements=sorted(mismatches))
     if path.exists() and previous == view:
-        return False
+        return changed
     atom(path, view)
     return True
 
@@ -1271,7 +1390,7 @@ def main():
     with (ROOT / "sync.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with contextlib.closing(sqlite3.connect(ROOT / "sync.sqlite")) as db:
-            c = Collector(db)
+            c = Collector(db, verify="--verify" in sys.argv)
             schema = db.execute("PRAGMA user_version").fetchone()[0]
             c.migrating = schema < 2
             if c.migrating:
@@ -1280,14 +1399,31 @@ def main():
                 # Replay available files once with the same event IDs. Preserve
                 # counters from logs no longer on disk and the old import format.
                 db.execute("DELETE FROM files")
-                db.execute("PRAGMA user_version=3")
+            if schema < 4:
+                # Also migrate events whose original files are no longer on disk.
+                labels = db.execute(
+                    "SELECT DISTINCT label FROM events WHERE src='cursor'"
+                ).fetchall()
+                for (old,) in labels:
+                    new = cursor_label(old)
+                    if new != old:
+                        db.execute(
+                            "UPDATE events SET label=? WHERE src='cursor' AND label=?",
+                            (new, old),
+                        )
+                db.execute("PRAGMA user_version=4")
                 c.changed = True
             c.scan("--include-zeron" in sys.argv, cli_path("--cursor-runs"))
             # Avoid a full aggregation during idle polls, including after a restart.
-            version = [db.execute("SELECT count(*) FROM events").fetchone()[0], TODAY]
+            version = [
+                db.execute("SELECT count(*) FROM events").fetchone()[0],
+                TODAY,
+                4,
+            ]
             status = ROOT / "status.json"
             last = read_json(status)
             needs_notify = last.pop("notifyPending", False)
+            previous_feeds = last.get("feeds", {})
             if (
                 c.changed
                 or c.new_day
@@ -1314,42 +1450,49 @@ def main():
                     new_today=new_today,
                     rolling30=counts_by_agent,
                 )
-            report = {}
-            quota_file = (
-                Path(sys.argv[sys.argv.index("--quota-cache") + 1])
-                if "--quota-cache" in sys.argv
-                else None
-            )
-            needs_notify |= update_accounts(
-                c.codex_window,
-                cli_path(),
-                "--include-zeron" in sys.argv,
-                commands={
-                    "Antigravity": cli_path("--agy-cli"),
-                    "Grok": cli_path("--grok-cli"),
-                },
-                cursor_cli=cli_path("--cursor-cli"),
-                cursor_ids=[
-                    v
-                    for flag, v in zip(sys.argv, sys.argv[1:])
-                    if flag == "--cursor-model"
-                ],
-                snapshot_path=quota_file,
-                diagnostics=report,
-            )
-            try:
-                needs_notify |= update_prices(db, report)
-            except (
-                OSError,
-                ValueError,
-                TypeError,
-                KeyError,
-                AttributeError,
-                OverflowError,
-                sqlite3.Error,
-                subprocess.SubprocessError,
-            ) as exc:
-                c.errors["pricing " + type(exc).__name__] += 1
+            # Without scheduler options, verify local counters only. Preserve
+            # configured feeds, their timestamps and any pending manual refresh.
+            flags = {arg for arg in sys.argv[1:] if arg.startswith("--")}
+            if c.verify and flags <= {"--verify", "--cursor-runs"}:
+                report = previous_feeds
+            else:
+                report = {}
+                quota_file = (
+                    Path(sys.argv[sys.argv.index("--quota-cache") + 1])
+                    if "--quota-cache" in sys.argv
+                    else None
+                )
+                needs_notify |= update_accounts(
+                    c.codex_window,
+                    cli_path(),
+                    "--include-zeron" in sys.argv,
+                    commands={
+                        "Antigravity": cli_path("--agy-cli"),
+                        "Grok": cli_path("--grok-cli"),
+                    },
+                    cursor_cli=cli_path("--cursor-cli"),
+                    clear_catalog="--no-cursor-catalog" in sys.argv,
+                    cursor_ids=[
+                        v
+                        for flag, v in zip(sys.argv, sys.argv[1:])
+                        if flag == "--cursor-model"
+                    ],
+                    snapshot_path=quota_file,
+                    diagnostics=report,
+                )
+                try:
+                    needs_notify |= update_prices(db, report)
+                except (
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    AttributeError,
+                    OverflowError,
+                    sqlite3.Error,
+                    subprocess.SubprocessError,
+                ) as exc:
+                    c.errors["pricing " + type(exc).__name__] += 1
             last["feeds"] = report
             last.update(
                 checked=dt.datetime.now().astimezone().isoformat(),

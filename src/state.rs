@@ -50,7 +50,7 @@ pub const COSTS_PER_PAGE: usize = 5;
 
 impl State {
     pub fn load(mut db: Store, day: i32) -> Self {
-        db.limit_rail();
+        db.default_visibility();
         Self {
             db,
             day,
@@ -105,11 +105,11 @@ impl State {
         let models = self.db.models();
         let m = &models[index];
         let group = self.db.settings.group_quotas;
-        let grouped = !m.hidden
+        let grouped = !m.hidden()
             && (m.antigravity_model().is_some() || (group && m.quota_provider().is_some()));
         let peers = if grouped { models } else { &[] };
         std::iter::once(m).chain(peers.iter().enumerate().filter_map(move |(i, other)| {
-            (index != i && !other.hidden && m.shares_rail(other, group)).then_some(other)
+            (index != i && !other.hidden() && m.shares_rail(other, group)).then_some(other)
         }))
     }
 
@@ -162,7 +162,7 @@ impl State {
             return (&self.db.models()[index], Some(index));
         }
         let choice = &self.db.cursor_models[index];
-        match self.db.live.iter().position(|m| m.name == choice.name) {
+        match self.db.live_index(&choice.name) {
             Some(i) => (&self.db.live[i], Some(i)),
             None => (choice, None),
         }
@@ -213,15 +213,15 @@ impl State {
         let Some(m) = models.get(index) else {
             return Ok(());
         };
-        if m.hidden {
+        if m.hidden() {
             if visible_count >= MAX_RAIL && !m.joins_visible_model(models, group) {
                 return Err(format!(
                     "Rail shows up to {MAX_RAIL} models — hide one first"
                 ));
             }
-            models[index].hidden = false;
+            models[index].set_hidden(false);
         } else {
-            models[index].hidden = true;
+            models[index].set_hidden(true);
             if self.pin == Some(index) {
                 self.pin = None;
             }
@@ -300,7 +300,7 @@ impl State {
                 }
                 let mut fresh = Model::new(name.into());
                 if visible_count >= MAX_RAIL {
-                    fresh.hidden = true;
+                    fresh.set_hidden(true);
                 }
                 fresh
             }
@@ -352,8 +352,9 @@ impl State {
         }
         if let Some(i) = index {
             // A custom budget can split one mode into a separate rail row.
+            let existing_slots = rail_indices(models, group).count();
             let previous = std::mem::replace(&mut models[i], m);
-            if rail_indices(models, group).count() > MAX_RAIL {
+            if rail_indices(models, group).count() > MAX_RAIL.max(existing_slots) {
                 models[i] = previous;
                 return Err("Hide a model before setting a separate limit for this mode".into());
             }
@@ -383,7 +384,7 @@ impl State {
                 existing.daily = model.daily;
                 existing.token_cap = model.token_cap;
                 existing.rates = model.rates;
-                existing.hidden = model.hidden;
+                existing.set_hidden(model.hidden());
             } else {
                 target.live.push(model.clone())
             }
@@ -392,8 +393,8 @@ impl State {
         // latest quota readings, which can change while settings are open.
         target
             .live
-            .sort_by_key(|m| !self.db.live.iter().any(|draft| draft.name == m.name));
-        target.limit_rail();
+            .sort_by_key(|m| self.db.live_index(&m.name).is_none());
+        target.reserve_slots(self.db.live.len());
     }
 }
 
@@ -479,18 +480,18 @@ mod rail_tests {
             s.db.live.push(Model::new(format!("manual-{i}")));
         }
         let mut choice = imported("Cursor · gemini-4-neon", 0, 0);
-        choice.hidden = true;
+        choice.set_hidden(true);
         s.db.cursor_models.push(choice);
         assert!(s.toggle_listed(0).is_err());
         assert_eq!(s.db.live.len(), MAX_RAIL);
-        assert!(s.listed(0).0.hidden);
-        s.db.live[1].hidden = true;
+        assert!(s.listed(0).0.hidden());
+        s.db.live[1].set_hidden(true);
         s.toggle_listed(0).unwrap();
         assert_eq!(s.listed(0).1, Some(MAX_RAIL));
-        assert!(!s.listed(0).0.hidden);
+        assert!(!s.listed(0).0.hidden());
         s.toggle_listed(0).unwrap();
-        assert!(s.db.live[MAX_RAIL].hidden);
-        assert!(!s.db.live[0].hidden);
+        assert!(s.db.live[MAX_RAIL].hidden());
+        assert!(!s.db.live[0].hidden());
         s.db.settings.source = Source::Manual;
         assert!(!s.browsing_cursor());
         assert!(s.visible().is_empty());
@@ -513,7 +514,7 @@ mod rail_tests {
             },
         );
         let mut hidden = imported("Codex · hidden", 30, 7);
-        hidden.hidden = true;
+        hidden.set_hidden(true);
         let mut different = imported("Codex · other", 50, 8);
         different.account.as_mut().unwrap().weekly = None;
         let mut capped = imported("Codex · capped", 60, 9);
@@ -610,7 +611,7 @@ mod rail_tests {
         latest.live.push(imported("Cursor · third", 30, 7));
         s.save_into(&mut latest);
         s.db = latest;
-        assert!(s.db.live[MAX_RAIL + 1].hidden);
+        assert!(s.db.live[MAX_RAIL + 1].hidden());
         assert_eq!(s.rail_summary(MAX_RAIL - 1).headline(), 30);
         s.toggle_rail_visibility(MAX_RAIL).unwrap();
         s.toggle_rail_visibility(MAX_RAIL).unwrap();

@@ -87,7 +87,7 @@ fn rows(s: &State, now: i64, history: &mut History) -> (Value, Vec<String>) {
         } else {
             let members = models
                 .iter()
-                .filter(|other| !other.hidden && m.shares_rail(other, prefs.group_quotas))
+                .filter(|other| !other.hidden() && m.shares_rail(other, prefs.group_quotas))
                 .chain([m]);
             let latest = members
                 .clone()

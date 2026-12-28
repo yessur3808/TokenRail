@@ -175,7 +175,7 @@ Run `/Applications/TokenRail.app/Contents/MacOS/tokenrail insights` on Mac or `t
 
 The **Costs** tab also lets you change visibility. Select a model to edit its budget or rates.
 
-On Mac, [enable Cursor discovery](tools/sync/README.md#cursor-models) and open **Settings → Models → Cursor** in Live feed. Choose a model and save to show it on the rail. **Tracked** includes rows with recorded usage and models you selected. Available models stay out of totals until you use them. For separate icons when Cursor supplies a single shared quota, turn off **Desktop → Group shared quotas**.
+On Mac, [enable Cursor discovery](tools/sync/README.md#cursor-models) and open **Settings → Models → Cursor** in Live feed. Choose a model and save to show it on the rail. **Tracked** includes rows with recorded usage and models you selected. Available models stay out of totals until you use them. For separate icons when Cursor supplies a single shared quota, turn off **Desktop → Group shared quotas**. Your selections survive quota outages and the 30-day history cutoff. The rail can display up to eight rings at once.
 
 Enable **Settings → Rail → Hover details** for the token breakdown on hover. Models with a custom budget also show a seven-day trend. In Terminal, run `/Applications/TokenRail.app/Contents/MacOS/tokenrail status --verbose` to list all live models with token breakdowns and a marker for hidden rows.
 

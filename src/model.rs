@@ -560,9 +560,10 @@ pub struct Model {
     /// Unix seconds of the latest observed usage, independent of quota refreshes.
     #[serde(default)]
     pub last_activity: i64,
-    /// When true, the model stays tracked in Token costs & totals but is omitted from the rail.
-    #[serde(default)]
-    pub hidden: bool,
+    /// Missing on legacy and newly imported rows. A saved choice always
+    /// survives temporary overflow when shared account windows expire.
+    #[serde(default, rename = "hidden", skip_serializing_if = "Option::is_none")]
+    saved_hidden: Option<bool>,
     // Refreshed from the companion file, never persisted into usage.json.
     #[serde(skip)]
     pub imported: bool,
@@ -573,6 +574,14 @@ pub struct Model {
     pub last_account: Option<AccountWindow>,
 }
 impl Model {
+    pub fn hidden(&self) -> bool {
+        self.saved_hidden.unwrap_or(false)
+    }
+
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.saved_hidden = Some(hidden);
+    }
+
     // Day-only backfills and legacy ledgers can still be sorted without
     // pretending that the import time was the time of a request.
     pub fn recent_key(&self) -> (i32, i64) {
@@ -639,7 +648,7 @@ impl Model {
         self.managed()
             && others
                 .iter()
-                .any(|m| !m.hidden && self.shares_rail(m, group_quotas))
+                .any(|m| !m.hidden() && self.shares_rail(m, group_quotas))
     }
 
     /// Presentation only. Keep the ledger ID intact for matching and editing.
@@ -709,7 +718,7 @@ impl Model {
             snapshot_quota: false,
             days: BTreeMap::new(),
             last_activity: 0,
-            hidden: false,
+            saved_hidden: None,
             imported: false,
             account: None,
             last_account: None,
@@ -1114,20 +1123,39 @@ pub struct Store {
 }
 pub fn rail_indices(models: &[Model], group_quotas: bool) -> impl Iterator<Item = usize> + '_ {
     models.iter().enumerate().filter_map(move |(i, m)| {
-        (!m.hidden && !m.joins_visible_model(&models[..i], group_quotas)).then_some(i)
+        (!m.hidden() && !m.joins_visible_model(&models[..i], group_quotas)).then_some(i)
     })
 }
 
+/// A selected model may have no physical slot while a shared quota is stale.
+pub fn rail_overflow(models: &[Model], group: bool, index: usize) -> bool {
+    let m = &models[index];
+    !m.hidden()
+        && !rail_indices(models, group)
+            .take(MAX_RAIL)
+            .any(|i| i == index || m.shares_rail(&models[i], group))
+}
+
 impl Store {
-    // Ledgers written before 0.5 had no visibility settings.
-    pub fn limit_rail(&mut self) {
-        for group in [&mut self.live, &mut self.manual] {
+    pub fn live_index(&self, name: &str) -> Option<usize> {
+        self.live.iter().position(|m| m.name == name)
+    }
+
+    // Only assign defaults to new rows. The rail itself limits the number
+    // of displayed slots, independent of saved selections.
+    pub fn default_visibility(&mut self) {
+        self.reserve_slots(self.live.len());
+    }
+
+    pub fn reserve_slots(&mut self, draft_len: usize) {
+        for (group, known) in [(&mut self.live, draft_len), (&mut self.manual, usize::MAX)] {
             let mut count = 0;
             for i in 0..group.len() {
-                if !group[i].hidden
-                    && !group[i].joins_visible_model(&group[..i], self.settings.group_quotas)
-                {
-                    group[i].hidden = count >= MAX_RAIL;
+                let shared = group[i].joins_visible_model(&group[..i], self.settings.group_quotas);
+                if group[i].saved_hidden.is_none() || (i >= known && !group[i].hidden()) {
+                    group[i].set_hidden(!shared && count >= MAX_RAIL);
+                }
+                if !group[i].hidden() && !shared {
                     count += 1;
                 }
             }
@@ -1136,7 +1164,7 @@ impl Store {
 
     fn add_live(&mut self, name: String) {
         let mut model = Model::new(name);
-        model.hidden = rail_indices(&self.live, self.settings.group_quotas).count() >= MAX_RAIL;
+        model.set_hidden(rail_indices(&self.live, self.settings.group_quotas).count() >= MAX_RAIL);
         self.live.push(model);
     }
 
@@ -1167,11 +1195,7 @@ impl Store {
         if event_day <= today - 30 || event_day > today + 1 {
             return Ok(());
         }
-        let index = self
-            .live
-            .iter()
-            .position(|m| m.name == name)
-            .unwrap_or(self.live.len());
+        let index = self.live_index(&name).unwrap_or(self.live.len());
         if index == self.live.len() {
             if index >= 128 {
                 return Err("Live feed full. Remove unused models in Token costs.".into());

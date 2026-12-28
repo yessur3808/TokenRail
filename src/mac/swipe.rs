@@ -392,7 +392,7 @@ mod tests {
     fn header_traverses_each_tab_in_both_directions_without_mutating_the_draft() {
         let mut s = settings(Screen::Sidebar);
         s.db.settings.compact = true;
-        s.db.live[2].hidden = true;
+        s.db.live[2].set_hidden(true);
         s.costs_page = 1;
         let mut sw = Swipe::default();
         for step in [1, -1] {
@@ -408,7 +408,7 @@ mod tests {
                 s.navigate(action);
                 assert!((s.screen, s.panel) == next);
                 assert_eq!(s.costs_page, 1);
-                assert!(s.db.settings.compact && s.db.live[2].hidden);
+                assert!(s.db.settings.compact && s.db.live[2].hidden());
                 settle(&mut sw);
             }
             sw.begin(&s, 60., 0.);

@@ -65,7 +65,7 @@ fn apply(s: &mut State, change: Change) -> Result<(), String> {
     match change {
         Change::Visibility { name, show } => {
             let i = find(&name)?;
-            if s.db.models()[i].hidden == show {
+            if s.db.models()[i].hidden() == show {
                 s.toggle_rail_visibility(i)?;
             }
         }
@@ -142,7 +142,7 @@ fn snapshot(s: &State) -> Value {
         s.db.models()
             .iter()
             .enumerate()
-            .map(|(i, m)| json!({"name":m.name,"show":!m.hidden,"fields":s.editor(Some(i))}))
+            .map(|(i, m)| json!({"name":m.name,"show":!m.hidden(),"fields":s.editor(Some(i))}))
             .collect();
     json!({"rows":rows,"settings":prefs,"currency":prefs.currency().code(),
         "currencies":Currency::ALL.iter().map(|c|c.code()).collect::<Vec<_>>(),

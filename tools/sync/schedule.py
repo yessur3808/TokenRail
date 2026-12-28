@@ -84,6 +84,8 @@ def main():
                 "--cursor-runs requires an absolute path to an agents directory"
             )
         command.extend(["--cursor-runs", str(args.cursor_runs)])
+    if not args.cursor_cli and not args.cursor_model:
+        command.append("--no-cursor-catalog")
     for ident in dict.fromkeys(args.cursor_model):
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}", ident):
             parser.error("Invalid Cursor model ID")

@@ -234,9 +234,9 @@ mod tests {
         s.db.settings.smart_orb = false;
         assert_eq!(pressure(&s), 0);
         s.db.settings.smart_orb = true;
-        s.db.live[0].hidden = true;
+        s.db.live[0].set_hidden(true);
         assert_eq!(pressure(&s), 0);
-        s.db.live[0].hidden = false;
+        s.db.live[0].set_hidden(false);
         s.db.live[0].token_cap = 0;
         assert_eq!(pressure(&s), 0);
     }

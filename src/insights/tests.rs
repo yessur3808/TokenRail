@@ -158,7 +158,7 @@ fn history_counts_hidden_rows_once_and_forecasts_complete_days() {
         },
     );
     let mut b = Model::new("b".into());
-    b.hidden = true;
+    b.set_hidden(true);
     for offset in [-30, -4, -2, 0, 1] {
         b.days.insert(
             s.day + offset,

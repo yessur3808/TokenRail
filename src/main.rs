@@ -100,7 +100,15 @@ fn run() -> Result<(), String> {
             };
             let db = storage::read(&directory())?;
             let verbose = verbose_flag || db.settings.verbose;
-            for m in &db.live {
+            let group = db.settings.group_quotas;
+            for (i, m) in db.live.iter().enumerate() {
+                let visibility = if m.hidden() {
+                    Some("hidden")
+                } else if verbose && model::rail_overflow(&db.live, group, i) {
+                    Some("temporarily hidden (rail full)")
+                } else {
+                    None
+                };
                 let s = m.summary(today(), db.settings.period);
                 let amount = if s.unpriced && s.spent == 0. {
                     "No price data".to_string()
@@ -136,8 +144,9 @@ fn run() -> Result<(), String> {
                             price.expires.saturating_sub(storage::now()) / 3600
                         ));
                     }
-                    if verbose && m.hidden {
-                        quota.push_str(" · hidden");
+                    if verbose && let Some(label) = visibility {
+                        quota.push_str(" · ");
+                        quota.push_str(label);
                     }
                     println!(
                         "{}\t{} new tokens\t{}\t{} total · {} input · {} output · {} cache read · {} cache write\t{}",
@@ -164,8 +173,8 @@ fn run() -> Result<(), String> {
                     if s.reasoning > 0 {
                         extras.push(format!("think {}", model::compact(s.reasoning)));
                     }
-                    if m.hidden {
-                        extras.push("hidden".into());
+                    if let Some(label) = visibility {
+                        extras.push(label.into());
                     }
                 }
                 if let Some(hit) = s.cache_hit_rate() {
@@ -235,23 +244,20 @@ fn run() -> Result<(), String> {
                 if watched.len() == 1 { "" } else { "s" }
             );
             if !db.cursor_models.is_empty() {
-                let tracked = db
+                let choices: Vec<_> = db
                     .cursor_models
                     .iter()
-                    .filter(|m| db.live.iter().any(|row| row.name == m.name))
-                    .count();
+                    .map(|m| (&m.name, db.live_index(&m.name).is_some()))
+                    .collect();
+                let tracked = choices.iter().filter(|(_, active)| *active).count();
                 println!(
                     "Cursor       {} models · {} tracked",
                     db.cursor_models.len(),
                     tracked
                 );
-                for m in &db.cursor_models {
-                    let state = if db.live.iter().any(|row| row.name == m.name) {
-                        "tracked"
-                    } else {
-                        "available"
-                    };
-                    println!("  {}  {state}", m.name);
+                for (name, active) in choices {
+                    let state = if active { "tracked" } else { "available" };
+                    println!("  {name}  {state}");
                 }
             }
             for agent in capture::detected_agents() {

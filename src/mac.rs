@@ -418,7 +418,7 @@ struct Data {
     update: Arc<Mutex<UpdateState>>,
     last_capture: Cell<Option<Instant>>,
     last_click_refresh: Cell<Option<Instant>>,
-    last_write: Cell<[Option<std::time::SystemTime>; 3]>,
+    last_write: Cell<[Option<std::time::SystemTime>; 4]>,
     capture_running: Arc<AtomicBool>,
     watcher: RefCell<Option<fsevents::AgentWatcher>>,
 }
@@ -1254,9 +1254,15 @@ impl Rail {
         });
     }
 
-    fn usage_modified() -> [Option<std::time::SystemTime>; 3] {
+    fn usage_modified() -> [Option<std::time::SystemTime>; 4] {
         let dir = directory();
-        ["usage.json", "account-usage.json", "pricing.json"].map(|name| {
+        [
+            "usage.json",
+            "account-usage.json",
+            "cursor-catalog.json",
+            "pricing.json",
+        ]
+        .map(|name| {
             std::fs::metadata(dir.join(name))
                 .and_then(|m| m.modified())
                 .ok()

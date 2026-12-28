@@ -1177,7 +1177,7 @@ fn legacy_rail_selection_survives_edits_and_new_events() {
     .unwrap();
     draft.save_into(&mut db);
     db.record(100, "M10".into(), Usage::default()).unwrap();
-    assert!(db.live[10].hidden);
+    assert!(db.live[10].hidden());
     let restored = State::load(
         serde_json::from_slice(&serde_json::to_vec(&db).unwrap()).unwrap(),
         100,
@@ -1195,13 +1195,13 @@ fn settings_reserve_selected_slots_during_discovery_and_respect_removal() {
     for n in 0..9 {
         assert!(db.ensure_discovered(format!("local-{n}")));
     }
-    assert!(db.live[8].hidden);
-    db.live[0].hidden = true;
+    assert!(db.live[8].hidden());
+    db.live[0].set_hidden(true);
     let mut draft = State::load(db.clone(), 100);
     draft.toggle_rail_visibility(8).unwrap();
     assert!(db.ensure_discovered("new".into()));
     draft.save_into(&mut db);
-    assert!(!db.live[8].hidden && db.live[9].hidden);
+    assert!(!db.live[8].hidden() && db.live[9].hidden());
     draft.removals.push(draft.db.live.remove(8).name);
     draft.save_into(&mut db);
     assert!(!db.ensure_discovered("local-8".into()));
@@ -1338,7 +1338,7 @@ fn models_tab_keeps_individual_choices_across_pages_and_usage_updates() {
     anim.sync(&draft);
     assert_eq!(anim.row_enabled[3].value, 1.);
     assert_eq!(anim.settings_prev, Some(Screen::Models));
-    assert!(!db.live[3].hidden);
+    assert!(!db.live[3].hidden());
     db.record(
         day,
         "First · demo-3".into(),
@@ -1381,8 +1381,8 @@ fn hidden_manual_models_can_be_restored_without_affecting_live_models() {
     assert_eq!(restored.visible(), 0..3);
     restored.toggle_rail_visibility(2).unwrap();
     restored.save_into(&mut db);
-    assert!(db.manual[0].hidden && !db.manual[2].hidden);
-    assert!(db.live.iter().all(|m| !m.hidden));
+    assert!(db.manual[0].hidden() && !db.manual[2].hidden());
+    assert!(db.live.iter().all(|m| !m.hidden()));
 }
 
 #[test]
@@ -1509,7 +1509,7 @@ fn antigravity_modes_take_one_slot_until_given_a_separate_budget() {
     let mut s = State::load(db, 100);
     assert_eq!(s.rail_visible().count(), MAX_RAIL);
     assert_eq!(s.rail_summary(0).headline(), 50);
-    assert!(s.db.live[MAX_RAIL + 1].hidden);
+    assert!(s.db.live[MAX_RAIL + 1].hidden());
     s.toggle_rail_visibility(MAX_RAIL).unwrap();
     s.toggle_rail_visibility(MAX_RAIL).unwrap();
     let fields = ["0", "100", "0", "0", "0", "0"].map(String::from);
@@ -1529,7 +1529,7 @@ fn minimal_view_round_trips_without_changing_counters_or_hover_details() {
     let mut cursor = antigravity_mode("neon", 30);
     cursor.name = "Cursor · gemini-4-neon".into();
     let mut carbon = antigravity_mode("carbon-medium", 20);
-    carbon.hidden = true;
+    carbon.set_hidden(true);
     db.live = vec![
         cursor,
         antigravity_mode("neon-high", 60),
@@ -1562,7 +1562,7 @@ fn minimal_view_round_trips_without_changing_counters_or_hover_details() {
         m.imported = true;
     }
     assert!(s.db.settings.minimal && s.db.settings.verbose);
-    assert!(s.db.live[3].hidden);
+    assert!(s.db.live[3].hidden());
     assert!(s.rail_visible().eq([0, 1]));
     assert_eq!(s.rail_summary(1).headline(), 100);
     for display in [Display::Percent, Display::Money, Display::Tokens] {

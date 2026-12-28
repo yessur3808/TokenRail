@@ -134,23 +134,41 @@ pub fn read(dir: &Path) -> Result<Store, String> {
                 .map(|m| std::os::unix::fs::MetadataExt::mtime(&m));
             // Never add unused catalog entries to the ledger or count them in insights.
             // Keep the active rows first, followed by the other choices in name order.
-            for name in view.keys().filter(|name| name.starts_with("Cursor · ")) {
-                if crate::usage::valid_name(name).is_err() || db.cursor_models.len() >= 512 {
-                    continue;
-                }
-                let mut m = crate::model::Model::new(name.clone());
-                m.token_cap = 0;
-                m.hidden = true;
-                db.cursor_models.push(m);
+            #[derive(Deserialize)]
+            struct CursorCatalog {
+                models: Vec<String>,
             }
-            db.cursor_models.sort_by_cached_key(|m| {
-                let tracked = db.live.iter().position(|active| active.name == m.name);
+            let choices = fs::read(dir.join("cursor-catalog.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<CursorCatalog>(&bytes).ok())
+                .map(|catalog| catalog.models)
+                // Compatibility with helpers that only write the quota file.
+                .unwrap_or_else(|| view.keys().cloned().collect());
+            let mut names = std::collections::BTreeSet::new();
+            for name in db.live.iter().map(|m| &m.name).chain(&choices) {
+                if names.len() >= 512 {
+                    break;
+                }
+                if name.starts_with("Cursor · ") && crate::usage::valid_name(name).is_ok() {
+                    names.insert(name.clone());
+                }
+            }
+            let mut models = Vec::with_capacity(names.len());
+            for name in names {
+                let mut m = crate::model::Model::new(name);
+                m.token_cap = 0;
+                m.set_hidden(true);
+                models.push(m);
+            }
+            models.sort_by_cached_key(|m| {
+                let tracked = db.live_index(&m.name);
                 (
                     tracked.unwrap_or(usize::MAX),
                     m.name != "Cursor · default",
                     !m.name.starts_with("Cursor · composer-"),
                 )
             });
+            db.cursor_models = models;
             for m in db.live.iter_mut().chain(&mut db.cursor_models) {
                 let entry = view.get(&m.name);
                 // Only imported live rows allow both limits to be zero. Keep
@@ -171,7 +189,7 @@ pub fn read(dir: &Path) -> Result<Store, String> {
                 }
             }
             load_prices(dir, &mut db, now);
-            db.limit_rail();
+            db.default_visibility();
             Ok(db)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
@@ -197,11 +215,8 @@ pub fn update(
         .map_err(err)?;
     lock.lock().map_err(err)?;
     let mut data = read(dir)?;
-    let grouped = data.settings.group_quotas;
     change(&mut data)?;
-    if grouped != data.settings.group_quotas {
-        data.limit_rail();
-    }
+    data.default_visibility();
     let temp = dir.join("usage.tmp");
     let mut out = File::options()
         .write(true)
@@ -353,9 +368,72 @@ mod tests {
         let after = read(&dir).unwrap();
         assert_eq!(after.live.len(), 3);
         assert_eq!(after.live[2].days[&today()].input, 125);
-        assert!(!after.live[2].hidden);
+        assert!(!after.live[2].hidden());
         let text = fs::read_to_string(dir.join("usage.json")).unwrap();
         assert!(!text.contains("cursor_models") && !text.contains("gemini-"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cursor_choices_survive_quota_only_changes_and_offline_edits() {
+        use crate::{model::MAX_RAIL, state::State};
+        let dir = std::env::temp_dir().join(format!("tokenrail-offline-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let catalog = serde_json::json!({"models": [
+            "Cursor · extra", "Cursor · extra", "Cursor · m0", "Other · ignored"
+        ]});
+        fs::write(dir.join("cursor-catalog.json"), catalog.to_string()).unwrap();
+        let stamp = now();
+        let mut view = serde_json::json!({"Cursor · old-choice":null});
+        update(&dir, |db| {
+            db.settings.group_quotas = true;
+            for i in 0..11 {
+                let mut m = Model::new(format!("Cursor · m{i}"));
+                m.token_cap = 0;
+                m.set_hidden(i == 10);
+                view[&m.name] = serde_json::json!({"window":"Cursor","used":0.33,
+                    "fetched_at":stamp,"reset":stamp+900,"valid_until":stamp+600});
+                db.live.push(m);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let path = dir.join("account-usage.json");
+        fs::write(&path, view.to_string()).unwrap();
+        let online = State::load(read(&dir).unwrap(), today());
+        assert_eq!(online.rail_name(0), "Cursor · 10 models");
+        assert_eq!(online.db.cursor_models.len(), 12);
+        assert_eq!(
+            online.db.cursor_models.last().unwrap().name,
+            "Cursor · extra"
+        );
+
+        fs::write(&path, "{}").unwrap();
+        let mut draft = State::load(read(&dir).unwrap(), today());
+        assert_eq!(draft.db.cursor_models.len(), 12);
+        assert_eq!(draft.rail_visible().count(), MAX_RAIL);
+        for i in 0..11 {
+            assert_eq!(
+                crate::model::rail_overflow(&draft.db.live, true, i),
+                (8..10).contains(&i)
+            );
+            assert!(!crate::model::rail_overflow(&online.db.live, true, i));
+        }
+        let fields = ["0", "0", "1", "2", "3", "4"].map(String::from);
+        draft.apply(Some(9), &fields).unwrap();
+        draft.toggle_rail_visibility(2).unwrap();
+        update(&dir, |latest| {
+            draft.save_into(latest);
+            Ok(())
+        })
+        .unwrap();
+        fs::write(path, view.to_string()).unwrap();
+        let recovered = State::load(read(&dir).unwrap(), today());
+        assert_eq!(recovered.rail_name(0), "Cursor · 9 models");
+        assert_eq!(recovered.db.live[9].rates, [1., 2., 3., 4.]);
+        for (i, m) in recovered.db.live.iter().enumerate() {
+            assert_eq!(m.hidden(), i == 2 || i == 10);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

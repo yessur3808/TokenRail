@@ -648,7 +648,7 @@ impl Anim {
         // switch into the new one when moving between pages.
         if matches!(screen, Screen::Models | Screen::Costs) {
             for (slot, i) in s.visible().enumerate() {
-                let value = if s.listed(i).0.hidden { 0.0 } else { 1.0 };
+                let value = if s.listed(i).0.hidden() { 0.0 } else { 1.0 };
                 if prev_screen != screen || self.last_costs_page != s.costs_page {
                     self.row_enabled[slot].snap(value);
                 } else {

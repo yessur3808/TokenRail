@@ -39,6 +39,10 @@ In **Live feed**, open **Settings → Models → Cursor**. Turn on a model and c
 - Discovery adds choices without recording usage or filling the ledger. The helper reads completed local run counters from `~/.cursor/agents` and supported records from Cursor’s IDE database. Activity outside these records may be absent. TokenRail keeps 30 days of history.
 - For a separate Cursor SDK host, append `--cursor-runs "/absolute/path/to/agents"` to the scheduling command. The helper reads only `*/runs.ndjson` under that directory. For example, `--cursor-runs "$HOME/.zeron/cursor-state/agents"` imports Cursor runs without enabling journal imports. Matching run IDs count once. To include other model IDs offered by your SDK, repeat `--cursor-model MODEL_ID` for each additional choice.
 
+TokenRail rereads changed Cursor run files, including runs that finish by replacing a pending entry. If an SDK run and IDE responses share an agent and request ID, the helper compares the model, local day and all four counters. It counts the SDK run once when the IDE responses add up to the same totals and the final response falls within one minute of completion. Ambiguous matches stay separate. If an update omits the model, the helper keeps its earlier name.
+
+Saved Cursor selections remain available when the last recorded day expires. If the shared quota goes offline, up to eight rings can appear at once. The remaining selections return to their group when a fresh reading arrives. The verbose status command distinguishes temporarily hidden rows from models you switched off.
+
 ## Check the latest readings
 
 Click a model or the circular arrow, or run the sync command below. The app also requests a refresh on wake. A click bypasses the provider cache and retry delay. Rapid clicks within three seconds share a refresh. The scheduled helper runs asynchronously. If it is busy, it can pick up the request on the next pass.
@@ -48,6 +52,8 @@ rail=/Applications/TokenRail.app/Contents/MacOS/tokenrail
 "$rail" sync
 "$rail" status --verbose
 ```
+
+For a local repair pass, run `python3 -I tools/sync/sync.py --verify`. This rereads the default Cursor sources even if file timestamps are unchanged and reconciles the ledger. Include the same `--cursor-runs` path to check a separate SDK host. With only these options the helper leaves your scheduled catalog, provider readings, prices and pending refresh alone.
 
 The local `~/.local/share/tokenrail-sync/status.json` shows the last completed scan, errors, sources, pricing coverage and retry status. Under `feeds.quota_disagreements`, a provider name means comparable live readings differed by more than a percentage point or their reset times differed by more than a minute. Native readings take priority. The helper never averages conflicting percentages.
 
@@ -69,10 +75,10 @@ TokenRail matches provider and model IDs, applies available cache rates and calc
 
 ## Files and capture
 
-The helper reads local session files, which can contain conversation text. It stores counters, model labels, hashed identifiers, scan offsets, sync state, optional price catalogs and a backup of the original ledger under `~/.local/share/tokenrail-sync`. It updates `usage.json`, writes filtered account windows to `account-usage.json` and optionally writes `pricing.json` in `~/Library/Application Support/TokenRail`. Keep these files private.
+The helper reads local session files, which can contain conversation text. It stores counters, model labels, hashed identifiers, scan offsets, sync state, optional price catalogs and a backup of the original ledger under `~/.local/share/tokenrail-sync`. It updates `usage.json`, writes configured choices to `cursor-catalog.json`, writes filtered account windows to `account-usage.json` and optionally writes `pricing.json` in `~/Library/Application Support/TokenRail`. Keep these files private.
 
 While `account-usage.json` exists, native capture skips the overlapping default paths for Claude Code, Codex, Gemini CLI, Pi and the local OpenCode database. Other native roots remain available.
 
-To stop scheduled imports, run `launchctl bootout "gui/$(id -u)/local.tokenrail.sync"` and move `~/Library/LaunchAgents/local.tokenrail.sync.plist` out of LaunchAgents before your next login. To switch back, quit TokenRail and move `account-usage.json` and any `pricing.json` out of the app data folder. Native capture can reimport historical records. Back up and reconcile overlapping rows before enabling it.
+To stop scheduled imports, run `launchctl bootout "gui/$(id -u)/local.tokenrail.sync"` and move `~/Library/LaunchAgents/local.tokenrail.sync.plist` out of LaunchAgents before your next login. To switch back, quit TokenRail and move `account-usage.json`, `cursor-catalog.json` and any `pricing.json` out of the app data folder. Native capture can reimport historical records. Back up and reconcile overlapping rows before enabling it.
 
 Run isolated tests from the repository root with `python3 -B -m unittest discover -s tools/sync`.

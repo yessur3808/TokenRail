@@ -1069,7 +1069,7 @@ impl Canvas<'_> {
                         .db
                         .models()
                         .iter()
-                        .filter(|other| !other.hidden && other.antigravity_model() == Some(base))
+                        .filter(|other| !other.hidden() && other.antigravity_model() == Some(base))
                         .map(|other| {
                             let (_, source) = other.display_labels();
                             let label = source
@@ -3318,7 +3318,11 @@ impl Canvas<'_> {
             );
 
             let (name, agent) = m.display_labels();
-            let sub = if s.browsing_cursor() {
+            let sub = if tracked.is_some_and(|index| {
+                crate::model::rail_overflow(s.db.models(), s.db.settings.group_quotas, index)
+            }) {
+                "Selection saved · Rail full".to_string()
+            } else if s.browsing_cursor() {
                 if tracked.is_none() {
                     "Cursor · Available".to_string()
                 } else if m.days.is_empty() {

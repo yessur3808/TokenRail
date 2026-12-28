@@ -405,9 +405,8 @@ def pricing(catalog, names, db, now):
     if thresholds:
         for name, day, i, o, r, w in db.execute(
             """
-            SELECT label,d,inp,outp,cache,writes FROM events e
-            WHERE inp+cache+writes>? AND (secondary=0 OR NOT EXISTS
-            (SELECT 1 FROM events n WHERE n.src=e.src AND n.sid=e.sid AND n.d=e.d AND n.secondary=0))
+            SELECT label,d,inp,outp,cache,writes FROM counted_events
+            WHERE inp+cache+writes>?
         """,
             (min(thresholds),),
         ):
