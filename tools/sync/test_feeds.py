@@ -47,6 +47,7 @@ class FeedTests(unittest.TestCase):
                 HOME=self.root,
                 APP=self.root,
                 STATE=self.root / "state",
+                PENDING=self.root / "pending",
             )
         )
         self.db = sqlite3.connect(":memory:")
