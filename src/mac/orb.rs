@@ -164,8 +164,9 @@ impl Orb {
             self.palette();
             self.animation.setDuration([4.0, 3.65, 3.25, 2.95][level]);
         }
-        let height = anim::rail_total_height(s);
-        let row_origin = -height * 0.5 + anim::LIP + layout.header;
+        let pill_h = anim::rail_pill_height(s);
+        let row_origin = -pill_h * 0.5 + layout.header;
+        let minimal_pill = anim::is_minimal_pill(s.db.settings);
         let key = ns_string!("orb");
         CATransaction::begin();
         CATransaction::setDisableActions(true);
@@ -190,8 +191,9 @@ impl Orb {
             } else {
                 a.unfold(slot, count)
             };
-            let y = row_origin + (slot as f64 + 0.5) * layout.row;
-            let travel = a.travel(t, height);
+            let y = row_origin + (slot as f64 + 0.5) * layout.row
+                - if minimal_pill { 9.0 } else { 0.0 };
+            let travel = a.travel(t, pill_h);
             let radius = SIZE * 0.5 + 5.0 * anim::smoothstep(0., 0.47, t);
             let x = size.width - a.ring_offset(s, travel);
             let cy = size.height * 0.5 + y * travel;

@@ -1210,7 +1210,7 @@ fn settings_reserve_selected_slots_during_discovery_and_respect_removal() {
 
 #[test]
 fn all_eight_hover_cards_fit_and_animation_stops() {
-    use crate::anim::{CARD_WIDTH, card_height};
+    use crate::anim::{card_height, card_span, slot_ring_y};
     let mut s = State::load(Store::default(), 100);
     s.db.settings.source = Source::Manual;
     let mut a = Anim::at_dot();
@@ -1232,8 +1232,9 @@ fn all_eight_hover_cards_fit_and_animation_stops() {
                     assert!(a.is_idle());
                     assert_eq!(a.card_curr, Some(idx));
                     let (w, h) = a.required_canvas(&s);
-                    assert_eq!(w, crate::anim::rail_layout(&s).width + CARD_WIDTH);
+                    assert_eq!(w, crate::anim::rail_layout(&s).width + card_span(&s));
                     assert_eq!(a.effective_rail_alpha(&s), 1.0);
+                    assert_eq!(a.card_arrow_y.value, slot_ring_y(&s, idx));
                     assert!(a.card_slot_y.value >= -h / 2.);
                     assert!(a.card_slot_y.value + card_height(&s, idx) <= h / 2.);
                 }
@@ -1430,20 +1431,26 @@ fn idle_card_collapses_breakdown_but_cache_only_activity_still_expands() {
     );
     s.db.live.extend([idle, cached]);
     let mut a = Anim::at_dot();
-    for (idx, verbose, expected) in [(0, true, 128.), (1, true, 184.), (1, false, 128.)] {
-        s.db.settings.verbose = verbose;
-        s.hover = Some(idx);
-        a.sync(&s);
-        for _ in 0..180 {
-            let (_, h) = a.required_canvas(&s);
-            assert!(a.card_slot_y.value >= -h * 0.5);
-            assert!(a.card_slot_y.value + a.card_h.value <= h * 0.5);
-            if !a.step(1. / 120.) {
-                break;
+    for (minimal, cases) in [
+        (false, [(0, true, 128.), (1, true, 184.), (1, false, 128.)]),
+        (true, [(0, true, 118.), (1, true, 188.), (1, false, 142.)]),
+    ] {
+        s.db.settings.minimal = minimal;
+        for (idx, verbose, expected) in cases {
+            s.db.settings.verbose = verbose;
+            s.hover = Some(idx);
+            a.sync(&s);
+            for _ in 0..180 {
+                let (_, h) = a.required_canvas(&s);
+                assert!(a.card_slot_y.value >= -h * 0.5);
+                assert!(a.card_slot_y.value + a.card_h.value <= h * 0.5);
+                if !a.step(1. / 120.) {
+                    break;
+                }
             }
+            assert!(a.is_idle());
+            assert_eq!(a.card_h.value, expected);
         }
-        assert!(a.is_idle());
-        assert_eq!(a.card_h.value, expected);
     }
 }
 
@@ -1486,10 +1493,14 @@ fn antigravity_groups_only_shown_modes_for_the_selected_period() {
     s.db.settings.period = Period::Week;
     s.db.settings.verbose = true;
     assert_eq!(s.rail_summary(0).headline(), 64);
+    assert_eq!(crate::anim::card_height(&s, 0), 188.);
+    s.db.settings.minimal = false;
     assert_eq!(crate::anim::card_height(&s, 0), 184.);
     s.toggle_rail_visibility(2).unwrap();
     assert_eq!(s.rail_summary(0).headline(), 0);
     assert_eq!(crate::anim::card_height(&s, 0), 128.);
+    s.db.settings.minimal = true;
+    assert_eq!(crate::anim::card_height(&s, 0), 118.);
     assert_eq!(s.db.live[2].summary(100, Period::Week).headline(), 64);
     s.toggle_rail_visibility(2).unwrap();
     s.toggle_rail_visibility(0).unwrap();
@@ -1567,13 +1578,15 @@ fn minimal_view_round_trips_without_changing_counters_or_hover_details() {
     assert_eq!(s.rail_summary(1).headline(), 100);
     for display in [Display::Percent, Display::Money, Display::Tokens] {
         s.db.settings.display = display;
-        let compact = resting_size(&s);
-        let width = if display == Display::Money {
-            134.0
-        } else {
-            104.0
-        };
-        assert_eq!(compact, (width, 48.0 + 58.0 * 2.0 + 24.0));
+        let minimal_size = resting_size(&s);
+        let width = crate::anim::MINIMAL_WIDTH;
+        assert_eq!(
+            minimal_size,
+            (
+                width,
+                12.0 + 78.0 * 2.0 + 12.0 + 2.0 * crate::anim::MINIMAL_GEAR_SPACE
+            )
+        );
         a.sync(&s);
         for _ in 0..180 {
             if !a.step(1. / 120.) {
@@ -1668,14 +1681,14 @@ fn orb_can_reverse_in_flight_and_skip_motion() {
     }
     let center = a.unfold(1, 3);
     assert!(center > a.unfold(0, 3) && center < 1.);
-    let distance = a.travel(center, crate::anim::rail_total_height(&s));
+    let distance = a.travel(center, crate::anim::rail_pill_height(&s));
     assert_eq!(a.unfold(0, 3), a.unfold(2, 3));
     s.hide();
     a.sync(&s);
     assert_eq!(center, a.unfold(1, 3));
     assert_eq!(
         distance,
-        a.travel(center, crate::anim::rail_total_height(&s))
+        a.travel(center, crate::anim::rail_pill_height(&s))
     );
     for _ in 0..120 {
         a.step(1. / 120.);
@@ -1694,14 +1707,14 @@ fn orb_can_reverse_in_flight_and_skip_motion() {
 
 #[test]
 fn handle_and_rings_move_together_at_both_refresh_rates() {
-    use crate::anim::{HANDLE_WIDTH, rail_layout, rail_total_height};
+    use crate::anim::{HANDLE_WIDTH, rail_layout, rail_pill_height};
     for hz in [60, 120] {
         for minimal in [false, true] {
             let mut s = State::load(sample_store(100), 100);
             s.db.settings.minimal = minimal;
             let mut a = Anim::at_dot();
             let width = rail_layout(&s).width;
-            let height = rail_total_height(&s);
+            let height = rail_pill_height(&s);
             for target in [Screen::Rail, Screen::Dot] {
                 s.screen = target;
                 a.sync(&s);
@@ -1821,12 +1834,15 @@ fn desktop_defaults_and_layouts_preserve_legacy_settings() {
     s.db.settings.compact = false;
     let minimal = crate::anim::rail_layout(&s);
     assert!(minimal.width > layout.width);
-    assert_eq!(minimal.row, layout.row);
+    assert!(minimal.row > layout.row);
+    assert_eq!(minimal.lip, crate::anim::MINIMAL_LIP);
+    assert_eq!(minimal.radius, crate::anim::MINIMAL_RADIUS);
 }
 
 #[test]
 fn attached_card_reserves_space_only_for_available_insights() {
     let mut s = State::load(sample_store(100), 100);
+    s.db.settings.minimal = false;
     let base = crate::anim::card_height(&s, 0);
     s.insights =
         json!({"rows":{"GPT-6.3 Astra":{"reset":"Resets in 1h","freshness":"Active 2m ago"}}});
@@ -1834,4 +1850,21 @@ fn attached_card_reserves_space_only_for_available_insights() {
     assert_eq!(crate::anim::card_height(&s, 1), base);
     s.insights["rows"]["GPT-6.3 Astra"]["prediction"] = json!("Limit in ~34m");
     assert_eq!(crate::anim::card_height(&s, 0), base + 36.);
+
+    // Minimal speech-bubble popover grows cleanly for dual quota bars and predictions.
+    s.db.settings.minimal = true;
+    let min_base = crate::anim::card_height(&s, 1);
+    assert_eq!(crate::anim::card_height(&s, 0), min_base + 16.);
+    s.db.live[1].imported = true;
+    s.db.live[1].daily = 0.;
+    s.db.live[1].token_cap = 0;
+    s.db.live[1].account = Some(AccountWindow {
+        used: 0.73,
+        window: WindowKind::Session,
+        reset: 20_000,
+        valid_until: 20_000,
+        fetched_at: 10_000,
+        weekly: Some(0.07),
+    });
+    assert!(crate::anim::card_height(&s, 1) > min_base);
 }

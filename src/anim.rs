@@ -87,38 +87,93 @@ pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 
 // Drawing, pointer routing and window sizing share these point coordinates.
 pub const RAIL_WIDTH: f64 = 246.0;
+pub const MINIMAL_WIDTH: f64 = 68.0;
+pub const MINIMAL_RADIUS: f64 = 26.0;
+pub const MINIMAL_LIP: f64 = 24.0;
+pub const MINIMAL_GEAR_GAP: f64 = 12.0;
+pub const MINIMAL_GEAR_D: f64 = 42.0;
+pub const MINIMAL_GEAR_SPACE: f64 = MINIMAL_GEAR_GAP + MINIMAL_GEAR_D + 6.0;
+pub const MINIMAL_CARD_WIDTH: f64 = 264.0;
+pub const MINIMAL_CARD_GAP: f64 = 14.0;
+pub const MINIMAL_SHADOW_PAD: f64 = 16.0;
 pub const SETTINGS_WIDTH: f64 = 396.0;
 pub const SETTINGS_HEIGHT: f64 = 524.0;
 pub const SETTINGS_CANVAS_H: f64 = SETTINGS_HEIGHT + 2.0 * LIP;
 #[cfg(target_os = "macos")]
 pub const SETTINGS_ORIGIN: f64 = SETTINGS_HEIGHT * 0.5;
+
+pub fn is_minimal_pill(prefs: crate::model::Settings) -> bool {
+    prefs.minimal && !prefs.compact
+}
+
 #[derive(Clone, Copy)]
 pub struct RailLayout {
     pub width: f64,
     pub header: f64,
     pub row: f64,
+    pub footer: f64,
+    pub lip: f64,
+    pub radius: f64,
 }
 
 pub fn rail_layout(s: &State) -> RailLayout {
-    if s.db.settings.minimal {
+    if is_minimal_pill(s.db.settings) {
+        let count = s.rail_visible().count();
         RailLayout {
-            width: if s.db.settings.compact {
-                60.0
-            } else if s.db.settings.display == crate::model::Display::Money {
-                134.0
-            } else {
-                104.0
-            },
+            width: MINIMAL_WIDTH,
+            header: 12.0,
+            row: if count > 4 { 64.0 } else { 78.0 },
+            footer: 12.0,
+            lip: MINIMAL_LIP,
+            radius: MINIMAL_RADIUS,
+        }
+    } else if s.db.settings.minimal {
+        RailLayout {
+            width: 60.0,
             header: 48.0,
             row: 58.0,
+            footer: 8.0,
+            lip: LIP,
+            radius: 18.0,
         }
     } else {
         RailLayout {
             width: RAIL_WIDTH,
             header: 48.0,
             row: 52.0,
+            footer: 8.0,
+            lip: LIP,
+            radius: 18.0,
         }
     }
+}
+
+pub fn card_width(s: &State) -> f64 {
+    if is_minimal_pill(s.db.settings) {
+        MINIMAL_CARD_WIDTH
+    } else {
+        CARD_WIDTH
+    }
+}
+
+pub fn card_gap(s: &State) -> f64 {
+    if is_minimal_pill(s.db.settings) {
+        MINIMAL_CARD_GAP
+    } else {
+        0.0
+    }
+}
+
+pub fn card_shadow_pad(s: &State) -> f64 {
+    if is_minimal_pill(s.db.settings) {
+        MINIMAL_SHADOW_PAD
+    } else {
+        0.0
+    }
+}
+
+pub fn card_span(s: &State) -> f64 {
+    card_width(s) + card_gap(s) + card_shadow_pad(s)
 }
 
 // One response for the shell and its contents in each direction. These
@@ -135,6 +190,37 @@ pub const LIP: f64 = 8.0;
 pub const CARD_WIDTH: f64 = 310.0;
 
 pub fn card_height(s: &State, idx: usize) -> f64 {
+    if is_minimal_pill(s.db.settings) {
+        let Some(m) = s.db.models().get(idx) else {
+            return 116.0;
+        };
+        let summary = s.rail_summary(idx);
+        let has_second_bar =
+            summary.account.and_then(|q| q.weekly).is_some() || summary.cache_hit_rate().is_some();
+        let has_second_row =
+            has_second_bar || summary.managed || summary.budget > 0.0 || summary.calls > 0;
+        let base = if has_second_bar {
+            142.0
+        } else if has_second_row {
+            118.0
+        } else {
+            98.0
+        };
+        let (freshness, _, prediction) = card_info(s, idx);
+        let extra_insight = if !prediction.is_empty() || (!has_second_bar && !freshness.is_empty())
+        {
+            16.0
+        } else {
+            0.0
+        };
+        let verbose_extra = if s.db.settings.verbose && (!summary.managed || summary.tokens > 0) {
+            let _ = m;
+            46.0
+        } else {
+            0.0
+        };
+        return base + extra_insight + verbose_extra;
+    }
     let show_details = s.db.settings.verbose
         && s.db.models().get(idx).is_some_and(|_| {
             let summary = s.rail_summary(idx);
@@ -163,15 +249,42 @@ pub fn rail_slots_height(s: &State) -> f64 {
     s.rail_visible().count().max(1) as f64 * rail_layout(s).row
 }
 
+/// Height of the main rail pill body (excluding edge-join lips and floating Minimal gear button).
+pub fn rail_pill_height(s: &State) -> f64 {
+    let layout = rail_layout(s);
+    layout.header + rail_slots_height(s) + layout.footer
+}
+
+/// Extra vertical room reserved symmetrically around the pill for lips, gear button, and shadows.
+pub fn rail_vertical_pad(s: &State) -> f64 {
+    if is_minimal_pill(s.db.settings) {
+        MINIMAL_GEAR_SPACE
+    } else {
+        rail_layout(s).lip
+    }
+}
+
 pub fn rail_total_height(s: &State) -> f64 {
-    2.0 * LIP + rail_layout(s).header + rail_slots_height(s) + 8.0
+    rail_pill_height(s) + 2.0 * rail_vertical_pad(s)
+}
+
+/// Vertical center of slot `slot`'s ring relative to the canvas center.
+pub fn slot_ring_y(s: &State, slot: usize) -> f64 {
+    let layout = rail_layout(s);
+    let top = -rail_pill_height(s) * 0.5;
+    let center = top + layout.header + (slot as f64 + 0.5) * layout.row;
+    if is_minimal_pill(s.db.settings) {
+        center - 9.0
+    } else {
+        center
+    }
 }
 
 /// Offset of the card from the canvas center. A short rail stays centered
 /// when the card needs more vertical space than the rail itself.
 fn card_target_y(s: &State, slot: usize, h: f64) -> f64 {
-    let top = -rail_total_height(s) * 0.5 + LIP;
-    let center = top + rail_layout(s).header + (slot as f64 + 0.5) * rail_layout(s).row;
+    let top = -rail_pill_height(s) * 0.5;
+    let center = slot_ring_y(s, slot);
     let limit = (-top - h * 0.5).max(0.0);
     center.clamp(-limit, limit) - h * 0.5
 }
@@ -183,10 +296,16 @@ pub fn resting_size(s: &State) -> (f64, f64) {
         Screen::Rail => {
             let rh = rail_total_height(s);
             if let Some(idx) = s.open() {
-                (
-                    rail_layout(s).width + CARD_WIDTH,
-                    rh.max(card_height(s, idx) + 2.0),
-                )
+                let pad = if is_minimal_pill(s.db.settings) {
+                    2.0 * MINIMAL_SHADOW_PAD
+                } else {
+                    2.0
+                };
+                let mut h = rh.max(card_height(s, idx) + pad).ceil();
+                if (h as i64) % 2 != 0 {
+                    h += 1.0;
+                }
+                (rail_layout(s).width + card_span(s), h)
             } else {
                 (rail_layout(s).width, rh)
             }
@@ -245,8 +364,9 @@ pub struct Anim {
     // Hover / pin detail card in Rail mode
     pub card_open: Spring, // 0..1 horizontal extension
     pub card_h: Spring,
-    pub card_slot_y: Spring, // offset from canvas center
-    pub card_swap: Spring,   // 0..1 text crossfade while gliding between models
+    pub card_slot_y: Spring,  // offset from canvas center
+    pub card_arrow_y: Spring, // hovered ring Y offset from canvas center (for Minimal pointer)
+    pub card_swap: Spring,    // 0..1 text crossfade while gliding between models
     pub card_curr: Option<usize>,
     pub card_prev: Option<usize>,
     pub card_slide_dir: f64,
@@ -323,6 +443,7 @@ impl Anim {
             card_open: Spring::new(0.0, 0.40, 0.94, 0.001),
             card_h: Spring::new(128.0, 0.38, 0.92, 0.05),
             card_slot_y: Spring::new(0.0, 0.38, 0.92, 0.05),
+            card_arrow_y: Spring::new(0.0, 0.36, 0.92, 0.05),
             card_swap: Spring::new(1.0, 0.34, 1.0, 0.0012),
             card_curr: None,
             card_prev: None,
@@ -435,8 +556,15 @@ impl Anim {
                 HANDLE_LIP,
             ),
             Screen::Rail => {
-                let height = rail_total_height(s) - 2.0 * LIP;
-                (rail_layout(s).width, -height * 0.5, height, 18.0, LIP)
+                let layout = rail_layout(s);
+                let height = rail_pill_height(s);
+                (
+                    layout.width,
+                    -height * 0.5,
+                    height,
+                    layout.radius,
+                    layout.lip,
+                )
             }
             Screen::Sidebar | Screen::Style | Screen::Models | Screen::Costs | Screen::Edit(_) => (
                 SETTINGS_WIDTH,
@@ -513,9 +641,11 @@ impl Anim {
                 let slot = s.rail_visible().position(|m| m == idx).unwrap_or(0);
                 let height = card_height(s, idx);
                 let target_y = card_target_y(s, slot, height);
+                let arrow_y = slot_ring_y(s, slot);
                 if self.card_open.value < 0.04 {
                     self.card_h.snap(height);
                     self.card_slot_y.snap(target_y);
+                    self.card_arrow_y.snap(arrow_y);
                     self.card_curr = Some(idx);
                     self.card_prev = None;
                     self.card_swap.snap(1.0);
@@ -532,6 +662,7 @@ impl Anim {
                 }
                 self.card_h.set_target(height, 0.38, 0.92);
                 self.card_slot_y.set_target(target_y, 0.38, 0.92);
+                self.card_arrow_y.set_target(arrow_y, 0.36, 0.92);
                 self.card_open.set_target(1.0, 0.40, 0.94);
             }
             None => {
@@ -716,6 +847,7 @@ impl Anim {
         active |= self.card_open.step(dt);
         active |= self.card_h.step(dt);
         active |= self.card_slot_y.step(dt);
+        active |= self.card_arrow_y.step(dt);
         active |= self.card_swap.step(dt);
         active |= self.settings_swap.step(dt);
         active |= self.tab_pos.step(dt);
@@ -787,6 +919,7 @@ impl Anim {
             && self.card_open.is_settled()
             && self.card_h.is_settled()
             && self.card_slot_y.is_settled()
+            && self.card_arrow_y.is_settled()
             && self.card_swap.is_settled()
             && self.settings_swap.is_settled()
             && self.tab_pos.is_settled()
@@ -838,8 +971,9 @@ impl Anim {
 
     // Follow the shell so that even the outer rings of an eight-row rail
     // remain inside its edges during fast reversals.
-    pub fn travel(&self, progress: f64, rail_height: f64) -> f64 {
-        let room = (self.shell_h.value - HANDLE_HEIGHT) / (rail_height - 2. * LIP - HANDLE_HEIGHT);
+    pub fn travel(&self, progress: f64, pill_height: f64) -> f64 {
+        let denom = (pill_height - HANDLE_HEIGHT).max(1.0);
+        let room = (self.shell_h.value - HANDLE_HEIGHT) / denom;
         // The spring already eases in and out. Easing again would cause
         // a burst of speed followed by an abrupt stop at the shell edge.
         progress.min(room.max(0.))
@@ -848,7 +982,12 @@ impl Anim {
     #[cfg(target_os = "macos")]
     pub fn ring_offset(&self, s: &State, travel: f64) -> f64 {
         let start = HANDLE_WIDTH * 0.5;
-        let end = rail_layout(s).width - if s.db.settings.minimal { 30. } else { 32. };
+        let layout = rail_layout(s);
+        let end = if is_minimal_pill(s.db.settings) {
+            layout.width * 0.5
+        } else {
+            layout.width - if s.db.settings.minimal { 30. } else { 32. }
+        };
         start + (end - start) * travel
     }
 
@@ -877,20 +1016,30 @@ impl Anim {
         let max_shell_w = self.shell_w.value.max(self.shell_w.target);
         let max_card_open = self.card_open.value.max(self.card_open.target);
         let max_card_w = if max_card_open > 0.002 {
-            rail_layout(s).width + CARD_WIDTH * max_card_open.clamp(0.0, 1.0)
+            rail_layout(s).width + card_span(s) * max_card_open.clamp(0.0, 1.0)
         } else {
             0.0
         };
         let w = rw.max(max_shell_w).max(max_card_w).ceil();
 
+        let pad_extra = if is_minimal_pill(s.db.settings) {
+            MINIMAL_GEAR_SPACE
+        } else {
+            0.0
+        };
         let top_curr = (-(self.shell_top.value - self.shell_lip.value)).max(0.0);
         let top_targ = (-(self.shell_top.target - self.shell_lip.target)).max(0.0);
-        let bot_curr = self.shell_top.value + self.shell_h.value + self.shell_lip.value;
-        let bot_targ = self.shell_top.target + self.shell_h.target + self.shell_lip.target;
+        let bot_curr =
+            self.shell_top.value + self.shell_h.value + self.shell_lip.value.max(pad_extra);
+        let bot_targ =
+            self.shell_top.target + self.shell_h.target + self.shell_lip.target.max(pad_extra);
         let mut half_h = top_curr.max(top_targ).max(bot_curr).max(bot_targ);
         if max_card_open > 0.002 {
+            let shadow = card_shadow_pad(s);
             let y = self.card_slot_y.value;
-            half_h = half_h.max(-y).max(y + self.card_h.value);
+            half_h = half_h
+                .max(-(y - shadow))
+                .max(y + self.card_h.value + shadow);
         }
         let mut h = (half_h * 2.0).ceil().max(rh);
         if (h as i64) % 2 != 0 {

@@ -176,14 +176,20 @@ impl Rail {
         let a = data.anim.borrow();
         if s.db.settings.edge == Edge::Top {
             // Keep the upper edge still through the spring, including when
-            // a tall detail card unfolds next to a one-row rail.
+            // a tall detail card or Minimal floating gear unfolds beneath the rail.
             let shape = glass::Shape::new(&s, &a, self.canvas());
-            size.width = (shape.shell.size.width + shape.card.size.width).ceil();
-            size.height = shape.shell.size.height.ceil();
+            let card_extra = if shape.reveal > 0.005 {
+                anim::card_span(&s) * shape.reveal
+            } else {
+                0.0
+            };
+            size.width = (shape.shell.size.width + card_extra).ceil();
+            size.height = shape.gear_bottom().ceil();
             if shape.reveal > 0.005 {
-                size.height = size
-                    .height
-                    .max((shape.card.origin.y + shape.card.size.height).ceil());
+                size.height = size.height.max(
+                    (shape.card.origin.y + shape.card.size.height + anim::card_shadow_pad(&s))
+                        .ceil(),
+                );
             }
         }
         Some(anchored(
@@ -827,46 +833,59 @@ mod tests {
     #[test]
     fn card_and_shell_meet_on_both_sides_and_at_top() {
         autoreleasepool(|_| {
-            for (edge, position) in [
-                (Edge::Left, 50),
-                (Edge::Right, 50),
-                (Edge::Top, 20),
-                (Edge::Top, 80),
-            ] {
-                let mut s = State::default();
-                s.db.settings.edge = edge;
-                s.db.settings.position = position;
-                s.db.settings.verbose = true;
-                s.db.live.push(Model::new("Fixture".into()));
-                s.hover = Some(0);
-                let mut a = Anim::at_dot();
-                a.sync(&s);
-                for _ in 0..180 {
-                    a.step(1. / 60.);
-                }
-                let (w, h) = a.required_canvas(&s);
-                let reverse = card_on_right(s.db.settings);
-                let size = NSSize::new(
-                    if reverse { a.shell_w.value } else { w },
+            for minimal in [false, true] {
+                for (edge, position) in [
+                    (Edge::Left, 50),
+                    (Edge::Right, 50),
+                    (Edge::Top, 20),
+                    (Edge::Top, 80),
+                ] {
+                    let mut s = State::default();
+                    s.db.settings.minimal = minimal;
+                    s.db.settings.edge = edge;
+                    s.db.settings.position = position;
+                    s.db.settings.verbose = true;
+                    s.db.live.push(Model::new("Fixture".into()));
+                    s.hover = Some(0);
+                    let mut a = Anim::at_dot();
+                    a.sync(&s);
+                    for _ in 0..180 {
+                        a.step(1. / 60.);
+                    }
+                    let (w, h) = a.required_canvas(&s);
+                    let reverse = card_on_right(s.db.settings);
+                    let size = NSSize::new(
+                        if reverse { a.shell_w.value } else { w },
+                        if edge == Edge::Top {
+                            -2. * a.shell_top.value
+                        } else {
+                            h
+                        },
+                    );
+                    let shape = glass::Shape::new(&s, &a, size);
+                    assert!(shape.card.origin.x >= 0. && shape.card.origin.y >= 0.);
                     if edge == Edge::Top {
-                        -2. * a.shell_top.value
+                        assert_eq!(shape.shell.origin.y, 0.);
+                    }
+                    let path = shape.outline();
+                    if minimal {
+                        // Floating Minimal popover points its callout arrow toward the shell.
+                        let tip_x = if reverse {
+                            shape.card.origin.x - shape.arrow_w * 0.5
+                        } else {
+                            shape.card.origin.x + shape.card.size.width + shape.arrow_w * 0.5
+                        };
+                        assert!(path.containsPoint(NSPoint::new(tip_x, shape.arrow_y)));
                     } else {
-                        h
-                    },
-                );
-                let shape = glass::Shape::new(&s, &a, size);
-                assert!(shape.card.origin.x >= 0. && shape.card.origin.y >= 0.);
-                if edge == Edge::Top {
-                    assert_eq!(shape.shell.origin.y, 0.);
-                }
-                let path = shape.outline();
-                let x = if reverse {
-                    shape.card.origin.x
-                } else {
-                    shape.shell.origin.x
-                };
-                for dx in [-1., 0., 1.] {
-                    assert!(path.containsPoint(NSPoint::new(x + dx, size.height * 0.5)));
+                        let x = if reverse {
+                            shape.card.origin.x
+                        } else {
+                            shape.shell.origin.x
+                        };
+                        for dx in [-1., 0., 1.] {
+                            assert!(path.containsPoint(NSPoint::new(x + dx, size.height * 0.5)));
+                        }
+                    }
                 }
             }
         });

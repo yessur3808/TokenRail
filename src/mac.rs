@@ -717,16 +717,23 @@ impl Rail {
         let cy = canvas_h * 0.5;
         let left = canvas_w - anim::rail_layout(s).width;
         if p.x >= left && p.x <= canvas_w {
+            if anim::is_minimal_pill(s.db.settings) {
+                let half = anim::rail_pill_height(s) * 0.5;
+                let top = cy - half - 4.0;
+                let bot = cy + half + anim::MINIMAL_GEAR_GAP + anim::MINIMAL_GEAR_D + 6.0;
+                return p.y >= top && p.y <= bot;
+            }
             return (p.y - cy).abs() <= anim::rail_total_height(s) * 0.5;
         }
-        // Keep the card open as the pointer crosses the join while it glides.
+        // Keep the card open as the pointer crosses the gap/join while it glides.
         let a = self.ivars().anim.borrow();
         let card = glass::Shape::new(s, &a, NSSize::new(canvas_w, canvas_h)).card;
         let target = cy + a.card_slot_y.target;
+        let reach = anim::card_width(s) + anim::card_gap(s);
         let beside = if desktop::card_on_right(s.db.settings) {
-            p.x > canvas_w && p.x <= canvas_w + anim::CARD_WIDTH
+            p.x > canvas_w && p.x <= canvas_w + reach
         } else {
-            p.x >= left - anim::CARD_WIDTH && p.x < left
+            p.x >= left - reach && p.x < left
         };
         s.open().is_some()
             && beside
@@ -768,13 +775,28 @@ impl Rail {
                 }
                 Screen::Rail => {
                     let inside = self.point_in_rail_ui(&s, p, canvas_w, canvas_h);
-                    let top = center_y - anim::rail_total_height(&s) * 0.5 + anim::LIP;
+                    let pill_h = anim::rail_pill_height(&s);
+                    let top = center_y - pill_h * 0.5;
                     let layout = anim::rail_layout(&s);
                     let row_y = p.y - top - layout.header;
+                    let minimal_pill = anim::is_minimal_pill(s.db.settings);
                     let hover = if !inside {
                         None
                     } else if p.x < canvas_w - layout.width || p.x > canvas_w {
                         s.hover
+                    } else if minimal_pill {
+                        let gear_cx = canvas_w - layout.width * 0.5;
+                        let gear_cy =
+                            top + pill_h + anim::MINIMAL_GEAR_GAP + anim::MINIMAL_GEAR_D * 0.5;
+                        if (p.x - gear_cx).hypot(p.y - gear_cy) <= anim::MINIMAL_GEAR_D * 0.5 + 6.0
+                        {
+                            new_hover_target = HoverTarget::Gear;
+                            None
+                        } else if (0.0..anim::rail_slots_height(&s)).contains(&row_y) {
+                            s.rail_visible().nth((row_y / layout.row) as usize)
+                        } else {
+                            None
+                        }
                     } else if (0.0..anim::rail_slots_height(&s)).contains(&row_y) {
                         s.rail_visible().nth((row_y / layout.row) as usize)
                     } else {

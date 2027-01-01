@@ -5,7 +5,10 @@ pub use icons::Icons;
 mod trace;
 use super::*;
 use crate::{
-    anim::{Anim, CARD_WIDTH, rail_layout, rail_total_height, smoothstep},
+    anim::{
+        Anim, CARD_WIDTH, MINIMAL_CARD_WIDTH, is_minimal_pill, rail_layout, rail_pill_height,
+        smoothstep,
+    },
     update::{UpdateState, Version},
 };
 use objc2::runtime::AnyObject;
@@ -32,6 +35,8 @@ pub(super) fn appearance_is_light(appearance: &NSAppearance) -> bool {
 }
 
 const SURFACE: Color = Color(0x141519, 0xe5e9f0);
+const MINIMAL_SURFACE: Color = Color(0x06070a, 0xf2f4f8);
+const MINIMAL_TRACK: Color = Color(0x282a30, 0xd2d7e2);
 const TEXT: Color = Color(0xf8f8fa, 0x151922);
 const DIM: Color = Color(0xb1b5bf, 0x414957);
 const MUTE: Color = Color(0x989da9, 0x505867);
@@ -382,6 +387,152 @@ fn panel(path: &NSBezierPath, opacity: f64) {
     NSGraphicsContext::restoreGraphicsState_class();
 }
 
+fn minimal_panel(path: &NSBezierPath, bg: Color, opacity: f64) {
+    color_a(bg, opacity).setFill();
+    path.fill();
+    NSGraphicsContext::saveGraphicsState_class();
+    path.addClip();
+    color_a(TEXT, 0.11 + (1.0 - opacity) * 0.13).setStroke();
+    path.setLineWidth(1.25);
+    path.stroke();
+    NSGraphicsContext::restoreGraphicsState_class();
+}
+
+/// Tight circular drop shadow sized so it never clips inside the 68pt Minimal rail canvas.
+fn soft_gear_shadow(r: NSRect, alpha: f64) {
+    if alpha <= 0.004 || r.size.width <= 1.0 {
+        return;
+    }
+    let rad = r.size.width * 0.5;
+    let scale = if is_light() { 0.55 } else { 1.0 };
+    for (expand, dy, op) in [(1.5, 1.5, 0.24), (4.0, 2.8, 0.13), (7.5, 4.2, 0.055)] {
+        rounded_a(
+            rect(
+                r.origin.x - expand,
+                r.origin.y - expand + dy,
+                r.size.width + expand * 2.0,
+                r.size.height + expand * 2.0,
+            ),
+            rad + expand,
+            Color(0x000000, 0x0d121d),
+            alpha * op * scale,
+        );
+    }
+}
+
+/// Soft layered macOS-style drop shadow behind floating Minimal cards and buttons.
+fn soft_card_shadow(r: NSRect, radius: f64, alpha: f64) {
+    if alpha <= 0.004 || r.size.width <= 1.0 || r.size.height <= 1.0 {
+        return;
+    }
+    let light = is_light();
+    let scale = if light { 0.55 } else { 1.0 };
+    for (expand, dy, op) in [
+        (1.5, 1.5, 0.22),
+        (4.0, 3.0, 0.14),
+        (7.0, 4.5, 0.085),
+        (10.5, 6.0, 0.045),
+        (14.0, 7.5, 0.02),
+    ] {
+        rounded_a(
+            rect(
+                r.origin.x - expand,
+                r.origin.y - expand + dy,
+                r.size.width + expand * 2.0,
+                r.size.height + expand * 2.0,
+            ),
+            radius + expand,
+            Color(0x000000, 0x0d121d),
+            alpha * op * scale,
+        );
+    }
+}
+
+/// Semantic traffic-light usage color matching the Minimal rings and popover bars:
+/// emerald green (low) -> luminous yellow (mid) -> coral orange-red (high) -> crimson (100%).
+fn usage_color(frac: f64) -> Color {
+    let f = frac.clamp(0.0, 1.0);
+    let green = Color(0x2dd873, 0x16a34a);
+    let yellow = Color(0xe5de28, 0xca8a04);
+    let orange = Color(0xea5b2b, 0xd9480f);
+    let red = Color(0xff453a, 0xdc2626);
+    if f <= 0.32 {
+        green
+    } else if f <= 0.50 {
+        lerp_color(green, yellow, (f - 0.32) / 0.18)
+    } else if f <= 0.58 {
+        yellow
+    } else if f <= 0.74 {
+        lerp_color(yellow, orange, (f - 0.58) / 0.16)
+    } else {
+        lerp_color(orange, red, (f - 0.74) / 0.26)
+    }
+}
+
+fn minimal_arc_path(x: f64, y: f64, rad: f64, frac: f64) -> Retained<NSBezierPath> {
+    let sweep = frac.clamp(0.0, 1.0) * std::f64::consts::TAU;
+    let steps = ((sweep / std::f64::consts::TAU) * 64.0)
+        .ceil()
+        .clamp(6.0, 64.0) as usize;
+    let p = NSBezierPath::bezierPath();
+    for step in 0..=steps {
+        let a = sweep * step as f64 / steps as f64;
+        let (sin, cos) = a.sin_cos();
+        let pt = NSPoint::new(x + sin * rad, y - cos * rad);
+        if step == 0 {
+            p.moveToPoint(pt);
+        } else {
+            p.lineToPoint(pt);
+        }
+    }
+    p.setLineCapStyle(NSLineCapStyle::Round);
+    p.setLineJoinStyle(NSLineJoinStyle::Round);
+    p
+}
+
+/// Crisp continuous circular track + semantic-colored progress arc for the Minimal pill.
+fn minimal_ring(x: f64, y: f64, f: Option<f64>, alpha: f64, hover: f64) {
+    if alpha <= 0.004 {
+        return;
+    }
+    let rad = 17.5;
+    let track =
+        NSBezierPath::bezierPathWithOvalInRect(rect(x - rad, y - rad, rad * 2.0, rad * 2.0));
+    track.setLineWidth(3.1);
+    color_a(MINIMAL_TRACK, alpha * (0.92 + 0.08 * hover)).setStroke();
+    track.stroke();
+
+    let Some(frac) = f else {
+        return;
+    };
+    if frac <= 0.001 {
+        return;
+    }
+    let accent = usage_color(frac);
+    let arc = minimal_arc_path(x, y, rad, frac);
+    if hover > 0.01 {
+        arc.setLineWidth(6.2);
+        color_a(accent, alpha * 0.18 * hover).setStroke();
+        arc.stroke();
+    }
+    arc.setLineWidth(3.3 + hover * 0.25);
+    color_a(accent, alpha).setStroke();
+    arc.stroke();
+}
+
+fn minimal_progress_bar(x: f64, y: f64, width: f64, height: f64, frac: f64, c: Color, alpha: f64) {
+    if alpha <= 0.004 || width <= 0.0 {
+        return;
+    }
+    let r = height * 0.5;
+    rounded_a(rect(x, y, width, height), r, MINIMAL_TRACK, alpha);
+    let f = frac.clamp(0.0, 1.0);
+    if f > 0.001 {
+        let fill_w = (width * f).max(height).min(width);
+        rounded_a(rect(x, y, fill_w, height), r, c, alpha);
+    }
+}
+
 fn provider(name: &str) -> (&'static str, Color) {
     let n = name.to_lowercase();
     for (terms, id, c) in [
@@ -574,13 +725,18 @@ fn refresh_icon(x: f64, y: f64, alpha: f64, hover: f64, turn: f64) {
 }
 
 fn gear(x: f64, y: f64, vis: f64, hover: f64) {
+    gear_sized(x, y, vis, hover, 0.83, true);
+}
+
+fn gear_sized(x: f64, y: f64, vis: f64, hover: f64, scale: f64, hover_disc: bool) {
     let alpha = vis.clamp(0.0, 1.0);
     if alpha <= 0.004 {
         return;
     }
-    let scale = 0.83;
-    circle_a(x, y, 15.0, TEXT, alpha * 0.08 * hover);
-    let angle_offset = hover * 0.22;
+    if hover_disc {
+        circle_a(x, y, 15.0, TEXT, alpha * 0.08 * hover);
+    }
+    let angle_offset = hover * 0.28;
     let p = NSBezierPath::bezierPath();
     for i in 0..32 {
         let a = std::f64::consts::TAU * i as f64 / 32.0 + angle_offset;
@@ -593,12 +749,12 @@ fn gear(x: f64, y: f64, vis: f64, hover: f64) {
         }
     }
     p.closePath();
-    let hole = 3.0 * scale;
+    let hole = 3.2 * scale;
     p.appendBezierPathWithOvalInRect(rect(x - hole, y - hole, hole * 2.0, hole * 2.0));
-    let fg = lerp_color(Color(0xd1d3d8, 0x333a44), TEXT, hover);
+    let fg = lerp_color(Color(0xe6e8ee, 0x262c36), TEXT, hover);
     color_a(fg, alpha).setStroke();
     p.setLineJoinStyle(NSLineJoinStyle::Round);
-    p.setLineWidth(1.1 * scale);
+    p.setLineWidth(1.25 * scale);
     p.stroke();
 }
 
@@ -824,6 +980,99 @@ impl Canvas<'_> {
 
         let shape = glass::Shape::new(s, a, NSSize::new(right, self.canvas_h));
         let rail_alpha = a.effective_rail_alpha(s);
+
+        if shape.minimal_pill {
+            // 1. Floating speech-bubble hover card with elevated drop shadow
+            if let Some(card_path) = shape.card_outline()
+                && shape.reveal > 0.005
+            {
+                let shadow_a = smoothstep(0.15, 0.85, shape.reveal) * rail_alpha;
+                soft_card_shadow(shape.card, 16.0, shadow_a);
+                minimal_panel(&card_path, MINIMAL_SURFACE, self.opacity);
+                NSGraphicsContext::saveGraphicsState_class();
+                card_path.addClip();
+                self.paint_hover_card(s, a, shape, rail_alpha);
+                NSGraphicsContext::restoreGraphicsState_class();
+            }
+
+            // 2. Floating circular Settings button below the Minimal pill
+            if let (Some(gear_rect), Some(gear_path)) = (shape.gear, shape.gear_outline())
+                && shape.gear_alpha > 0.01
+            {
+                let ga = shape.gear_alpha;
+                let gr = gear_rect.size.width * 0.5;
+                let gcx = gear_rect.origin.x + gr;
+                let gcy = gear_rect.origin.y + gr;
+                soft_gear_shadow(gear_rect, ga);
+                minimal_panel(&gear_path, MINIMAL_SURFACE, self.opacity * ga);
+                if a.gear_hover.value > 0.01 {
+                    circle_a(gcx, gcy, gr - 1.0, TEXT, ga * 0.08 * a.gear_hover.value);
+                }
+                gear_sized(gcx, gcy, ga, a.gear_hover.value, 0.96, false);
+                if matches!(update, UpdateState::Available(_)) {
+                    circle_a(gcx + 12.0, gcy - 12.0, 3.2, MINT, ga);
+                }
+                if s.screen == Screen::Rail {
+                    self.hit(
+                        rect(
+                            gear_rect.origin.x - 4.0,
+                            gear_rect.origin.y - 4.0,
+                            gear_rect.size.width + 8.0,
+                            gear_rect.size.height + 8.0,
+                        ),
+                        Action::Sidebar,
+                    );
+                }
+            }
+
+            // 3. Main edge-docked Minimal pill shell (smoothly morphs surface into Settings)
+            let shell_path = shape.shell_outline();
+            let shell_bg = lerp_color(
+                MINIMAL_SURFACE,
+                SURFACE,
+                a.settings_alpha.value.clamp(0.0, 1.0),
+            );
+            minimal_panel(&shell_path, shell_bg, self.opacity);
+            NSGraphicsContext::saveGraphicsState_class();
+            shell_path.addClip();
+            NSBezierPath::clipRect(shape.shell);
+
+            let dot_a = a.effective_dot_alpha();
+            if dot_a > 0.004 {
+                let max_frac = s
+                    .rail_visible()
+                    .map(|i| s.rail_summary(i))
+                    .filter(|r| r.limit_label().is_some())
+                    .map(|r| r.fraction())
+                    .fold(0.0_f64, f64::max);
+                if max_frac >= 0.8 {
+                    let tint = if max_frac >= 1.0 { RED } else { AMBER };
+                    rounded_a(
+                        rect(
+                            right - anim::HANDLE_WIDTH / 2. - 4.,
+                            center_y + 15.0,
+                            8.0,
+                            2.0,
+                        ),
+                        1.0,
+                        tint,
+                        dot_a,
+                    );
+                }
+            }
+
+            if rail_alpha > 0.004 {
+                self.paint_rail_contents(s, a, update, right, center_y, rail_alpha);
+            }
+
+            let settings_alpha = a.effective_settings_alpha();
+            if settings_alpha > 0.004 {
+                self.paint_settings_contents(s, a, update, right, center_y, settings_alpha);
+            }
+            NSGraphicsContext::restoreGraphicsState_class();
+            return;
+        }
+
         let outline = shape.outline();
         panel(&outline, self.opacity);
         NSGraphicsContext::saveGraphicsState_class();
@@ -882,8 +1131,8 @@ impl Canvas<'_> {
             return;
         }
 
-        // Subtle horizontal settle as card slides out
-        let slide_x = (1.0 - card_open.min(1.0)) * 12.0;
+        // Subtle horizontal settle as card slides out (mirrored for left-edge docking)
+        let slide_x = (1.0 - card_open.min(1.0)) * if shape.reverse { -12.0 } else { 12.0 };
 
         NSGraphicsContext::saveGraphicsState_class();
         NSBezierPath::clipRect(shape.card);
@@ -953,6 +1202,10 @@ impl Canvas<'_> {
         interactive: bool,
     ) {
         if alpha <= 0.004 {
+            return;
+        }
+        if is_minimal_pill(s.db.settings) {
+            self.draw_minimal_card_details(s, a, idx, m, ox, y, alpha, interactive);
             return;
         }
         let prefs = s.db.settings;
@@ -1245,6 +1498,474 @@ impl Canvas<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_minimal_card_details(
+        &mut self,
+        s: &State,
+        a: &Anim,
+        idx: usize,
+        m: &Model,
+        ox: f64,
+        y: f64,
+        alpha: f64,
+        interactive: bool,
+    ) {
+        let prefs = s.db.settings;
+        let summary = s.rail_summary(idx);
+        let width = MINIMAL_CARD_WIDTH;
+        let pad = 16.0;
+        let col = ox + pad;
+        let inner_w = width - pad * 2.0;
+        let right_x = ox + width - pad;
+
+        let pin_t = s
+            .rail_visible()
+            .position(|i| i == idx)
+            .map_or(0.0, |slot| a.pin_active[slot].value.clamp(0.0, 1.0));
+        let (mut name, source) = m.display_labels();
+        let group = s.rail_name(idx);
+        let title = if !group.is_empty() {
+            format!("{group} Usage")
+        } else {
+            if summary.managed && !source.is_empty() {
+                let agent = if m.antigravity_model().is_some() {
+                    "Antigravity"
+                } else {
+                    &source
+                };
+                if name.eq_ignore_ascii_case(agent) {
+                    name = format!("{agent} Usage");
+                }
+            } else if matches!(
+                name.to_lowercase().as_str(),
+                "claude"
+                    | "openai"
+                    | "codex"
+                    | "gemini"
+                    | "deepseek"
+                    | "kimi"
+                    | "devin"
+                    | "grok"
+                    | "perplexity"
+            ) {
+                name.push_str(" Usage");
+            }
+            name
+        };
+
+        // Header: crisp provider mark + title + pin
+        let header_y = y + 20.0;
+        self.icons.draw(
+            &m.name,
+            col + 7.5,
+            header_y,
+            15.0,
+            alpha,
+            prefs.appearance.colored_icons,
+        );
+        text_w(
+            &title,
+            col + 21.0,
+            header_y,
+            13.0,
+            W_SEMIBOLD,
+            TEXT,
+            alpha,
+            0.0,
+            inner_w - 44.0,
+            false,
+        );
+        let pin_accent = if summary.limit_label().is_some() {
+            usage_color(summary.fraction())
+        } else {
+            provider(&m.name).1
+        };
+        pin(ox + width - 19.0, header_y, pin_t, pin_accent, alpha);
+        if interactive {
+            self.hit(rect(ox + width - 40.0, y, 40.0, 38.0), Action::Pin(idx));
+        }
+
+        let (freshness, reset_info, prediction) = anim::card_info(s, idx);
+        let period = match prefs.period {
+            Period::Today => "today",
+            Period::Week => "7d",
+            Period::Month => "30d",
+        };
+
+        // Block 1: Primary quota / budget / token meter
+        let primary_label = if summary.managed {
+            match summary.account.map(|q| q.window) {
+                Some(WindowKind::Session) => "Current session",
+                Some(WindowKind::Week) => "Weekly limit",
+                Some(_) => "Account quota",
+                None => "Tokens used",
+            }
+        } else if summary.budget > 0.0 {
+            match prefs.period {
+                Period::Today => "Daily budget",
+                Period::Week => "7-day budget",
+                Period::Month => "30-day budget",
+            }
+        } else if summary.cap > 0 {
+            match prefs.period {
+                Period::Today => "Daily cap",
+                Period::Week => "7-day cap",
+                Period::Month => "30-day cap",
+            }
+        } else {
+            "Usage"
+        };
+        let primary_right = if !reset_info.is_empty() {
+            reset_info.to_string()
+        } else if let Some(q) = summary.account {
+            format!("Resets {}", q.reset_label())
+        } else if !source.is_empty() {
+            source.clone()
+        } else {
+            match prefs.period {
+                Period::Today => "Today",
+                Period::Week => "Last 7 days",
+                Period::Month => "Last 30 days",
+            }
+            .into()
+        };
+
+        let b1_y = y + 41.0;
+        text_w(
+            primary_label,
+            col,
+            b1_y,
+            10.5,
+            W_MEDIUM,
+            lerp_color(DIM, TEXT, 0.72),
+            alpha,
+            0.0,
+            116.0,
+            false,
+        );
+        text_w(
+            &primary_right,
+            right_x,
+            b1_y,
+            10.0,
+            W_REGULAR,
+            DIM,
+            alpha,
+            1.0,
+            116.0,
+            true,
+        );
+
+        let has_limit = summary.limit_label().is_some();
+        let primary_frac = if has_limit {
+            summary.fraction().clamp(0.0, 1.0)
+        } else if summary.tokens > 0 {
+            1.0
+        } else {
+            0.0
+        };
+        let primary_color = if has_limit {
+            usage_color(summary.fraction())
+        } else {
+            Color(0x2dd873, 0x16a34a)
+        };
+        minimal_progress_bar(
+            col,
+            b1_y + 10.0,
+            inner_w,
+            5.5,
+            primary_frac,
+            primary_color,
+            alpha,
+        );
+
+        let primary_sub_left = if has_limit {
+            if !summary.managed && summary.budget > 0.0 {
+                format!(
+                    "{} used · {}",
+                    summary.percent(),
+                    summary.money_label(prefs)
+                )
+            } else {
+                format!("{} used", summary.percent())
+            }
+        } else {
+            format!("{} new tokens", exact_tokens(summary.headline()))
+        };
+        let primary_sub_right = if !summary.managed && (summary.budget > 0.0 || summary.cap > 0) {
+            format!("{} left", summary.left(prefs))
+        } else {
+            String::new()
+        };
+        text_w(
+            &primary_sub_left,
+            col,
+            b1_y + 26.0,
+            10.5,
+            W_REGULAR,
+            DIM,
+            alpha,
+            0.0,
+            if primary_sub_right.is_empty() {
+                inner_w
+            } else {
+                inner_w - 86.0
+            },
+            true,
+        );
+        if !primary_sub_right.is_empty() {
+            text_w(
+                &primary_sub_right,
+                right_x,
+                b1_y + 26.0,
+                10.0,
+                W_REGULAR,
+                MUTE,
+                alpha,
+                1.0,
+                84.0,
+                true,
+            );
+        }
+
+        // Block 2: Weekly all-models quota (matching reference), prompt cache bar, or compact stats
+        let mut cursor_y = b1_y + 47.0;
+        let has_second_bar =
+            summary.account.and_then(|q| q.weekly).is_some() || summary.cache_hit_rate().is_some();
+        if let Some(week) = summary.account.and_then(|q| q.weekly) {
+            text_w(
+                "All models",
+                col,
+                cursor_y,
+                10.5,
+                W_MEDIUM,
+                lerp_color(DIM, TEXT, 0.72),
+                alpha,
+                0.0,
+                110.0,
+                false,
+            );
+            text_w(
+                "Weekly quota",
+                right_x,
+                cursor_y,
+                10.0,
+                W_REGULAR,
+                DIM,
+                alpha,
+                1.0,
+                118.0,
+                false,
+            );
+            minimal_progress_bar(
+                col,
+                cursor_y + 10.0,
+                inner_w,
+                5.5,
+                week,
+                usage_color(week),
+                alpha,
+            );
+            text_w(
+                &format!("{} used", quota_percent(week)),
+                col,
+                cursor_y + 26.0,
+                10.5,
+                W_REGULAR,
+                DIM,
+                alpha,
+                0.0,
+                110.0,
+                true,
+            );
+            if summary.tokens > 0 {
+                text_w(
+                    &format!("{} new {period}", compact(summary.headline())),
+                    right_x,
+                    cursor_y + 26.0,
+                    10.0,
+                    W_REGULAR,
+                    MUTE,
+                    alpha,
+                    1.0,
+                    120.0,
+                    true,
+                );
+            }
+            cursor_y += 45.0;
+        } else if let Some(hit) = summary.cache_hit_rate() {
+            let pct = (hit * 100.0).round() as u64;
+            let right_note = if summary.cache_saved >= 0.005 {
+                format!("Saved {}", prefs.money(summary.cache_saved))
+            } else {
+                format!("{} total", compact(summary.tokens))
+            };
+            text_w(
+                "Prompt cache",
+                col,
+                cursor_y,
+                10.5,
+                W_MEDIUM,
+                lerp_color(DIM, TEXT, 0.72),
+                alpha,
+                0.0,
+                110.0,
+                false,
+            );
+            text_w(
+                &right_note,
+                right_x,
+                cursor_y,
+                10.0,
+                W_REGULAR,
+                if summary.cache_saved >= 0.005 {
+                    MINT
+                } else {
+                    DIM
+                },
+                alpha,
+                1.0,
+                118.0,
+                true,
+            );
+            minimal_progress_bar(
+                col,
+                cursor_y + 10.0,
+                inner_w,
+                5.5,
+                hit,
+                Color(0x2dd873, 0x16a34a),
+                alpha,
+            );
+            text_w(
+                &format!("{pct}% cached"),
+                col,
+                cursor_y + 26.0,
+                10.5,
+                W_REGULAR,
+                DIM,
+                alpha,
+                0.0,
+                110.0,
+                true,
+            );
+            if summary.tokens > 0 {
+                text_w(
+                    &format!("{} new {period}", compact(summary.headline())),
+                    right_x,
+                    cursor_y + 26.0,
+                    10.0,
+                    W_REGULAR,
+                    MUTE,
+                    alpha,
+                    1.0,
+                    120.0,
+                    true,
+                );
+            }
+            cursor_y += 45.0;
+        } else if summary.managed || summary.budget > 0.0 || summary.calls > 0 {
+            let caption = if summary.managed {
+                if summary.tokens > 0 {
+                    format!(
+                        "{} new · {} total",
+                        compact(summary.headline()),
+                        compact(summary.tokens)
+                    )
+                } else {
+                    format!("No tokens recorded {period}")
+                }
+            } else {
+                summary.card_caption(prefs, prefs.period, storage::day_progress())
+            };
+            if !caption.is_empty() {
+                text_w(
+                    &caption,
+                    col,
+                    cursor_y + 4.0,
+                    10.5,
+                    W_REGULAR,
+                    DIM,
+                    alpha,
+                    0.0,
+                    inner_w,
+                    true,
+                );
+            }
+            cursor_y += 22.0;
+        }
+
+        // Optional prediction / freshness footer line
+        if !prediction.is_empty() || (!has_second_bar && !freshness.is_empty()) {
+            let note = if !prediction.is_empty() {
+                prediction
+            } else {
+                freshness
+            };
+            let note_col = if !prediction.is_empty() { PURPLE } else { MUTE };
+            text_w(
+                note,
+                col,
+                cursor_y + 2.0,
+                10.5,
+                W_MEDIUM,
+                note_col,
+                alpha,
+                0.0,
+                inner_w,
+                false,
+            );
+            cursor_y += 16.0;
+        }
+
+        // Optional Verbose token breakdown + 7-day sparkline
+        if prefs.verbose && (!summary.managed || summary.tokens > 0) {
+            inset_line_a(col, cursor_y + 2.0, inner_w, alpha);
+            let split = format!(
+                "In {} · Out {} · Cache {}",
+                compact(summary.input),
+                compact(summary.output),
+                compact(summary.cached)
+            );
+            text_w(
+                &split,
+                col,
+                cursor_y + 16.0,
+                10.5,
+                W_REGULAR,
+                TEXT,
+                alpha,
+                0.0,
+                inner_w,
+                true,
+            );
+            sparkline_bars(col, cursor_y + 41.0, m.sparkline(s.day), alpha);
+            let mut trend = String::from("7 days");
+            if summary.calls > 0 {
+                trend.push_str(&format!(
+                    " · {} {}",
+                    compact(summary.calls),
+                    summary.call_unit()
+                ));
+            }
+            if summary.reasoning > 0 {
+                trend.push_str(&format!(" · {} think", compact(summary.reasoning)));
+            }
+            text_w(
+                &trend,
+                col + 26.0,
+                cursor_y + 35.0,
+                10.0,
+                W_REGULAR,
+                DIM,
+                alpha,
+                0.0,
+                inner_w - 26.0,
+                true,
+            );
+        }
+    }
+
     fn paint_rail_contents(
         &mut self,
         s: &State,
@@ -1256,48 +1977,52 @@ impl Canvas<'_> {
     ) {
         let prefs = s.db.settings;
         let layout = rail_layout(s);
-        let height = rail_total_height(s);
-        let top = center_y - height * 0.5 + anim::LIP;
+        let pill_h = rail_pill_height(s);
+        let top = center_y - pill_h * 0.5;
         let rows = top + layout.header;
         let x = right - layout.width.min(a.shell_w.value);
         let interactive = s.screen == Screen::Rail;
+        let minimal_pill = is_minimal_pill(prefs);
         let compact = prefs.minimal && prefs.compact;
-        let gear_width = if compact { layout.width } else { layout.header };
-        let gx = right - gear_width * 0.5;
-        // Keep controls inside the growing shell, including on tall rails.
-        let header_top = top.max(center_y + a.shell_top.value);
-        let gy = header_top + layout.header * 0.5;
-        let header_alpha = alpha * smoothstep(0.69, 0.95, 1. - a.dot_alpha.value);
-        if !prefs.minimal {
-            left_a("TokenRail", x + 16.0, gy, 15.0, TEXT, header_alpha, 130.0);
-        }
-        let rx = if prefs.minimal {
-            x + layout.header * 0.5
-        } else {
-            gx - layout.header
-        };
-        if !compact {
-            refresh_icon(
-                rx,
-                gy,
-                header_alpha,
-                a.refresh_hover.value,
-                a.refresh_turn.value,
-            );
-        }
-        gear(gx, gy, header_alpha, a.gear_hover.value);
-        if matches!(update, UpdateState::Available(_)) {
-            circle_a(gx + 10.0, gy - 10.0, 3.0, MINT, header_alpha);
-        }
-        if interactive {
-            self.hit(
-                rect(x, header_top, layout.width - gear_width, layout.header),
-                Action::Refresh,
-            );
-            self.hit(
-                rect(right - gear_width, header_top, gear_width, layout.header),
-                Action::Sidebar,
-            );
+
+        if !minimal_pill {
+            let gear_width = if compact { layout.width } else { layout.header };
+            let gx = right - gear_width * 0.5;
+            // Keep controls inside the growing shell, including on tall rails.
+            let header_top = top.max(center_y + a.shell_top.value);
+            let gy = header_top + layout.header * 0.5;
+            let header_alpha = alpha * smoothstep(0.69, 0.95, 1. - a.dot_alpha.value);
+            if !prefs.minimal {
+                left_a("TokenRail", x + 16.0, gy, 15.0, TEXT, header_alpha, 130.0);
+            }
+            let rx = if prefs.minimal {
+                x + layout.header * 0.5
+            } else {
+                gx - layout.header
+            };
+            if !compact {
+                refresh_icon(
+                    rx,
+                    gy,
+                    header_alpha,
+                    a.refresh_hover.value,
+                    a.refresh_turn.value,
+                );
+            }
+            gear(gx, gy, header_alpha, a.gear_hover.value);
+            if matches!(update, UpdateState::Available(_)) {
+                circle_a(gx + 10.0, gy - 10.0, 3.0, MINT, header_alpha);
+            }
+            if interactive {
+                self.hit(
+                    rect(x, header_top, layout.width - gear_width, layout.header),
+                    Action::Refresh,
+                );
+                self.hit(
+                    rect(right - gear_width, header_top, gear_width, layout.header),
+                    Action::Sidebar,
+                );
+            }
         }
         if s.rail_visible().next().is_none() {
             let empty = s.db.models().is_empty();
@@ -1310,10 +2035,10 @@ impl Canvas<'_> {
                 },
                 x + layout.width * 0.5,
                 rows + layout.row * 0.5,
-                14.0,
+                13.0,
                 MINT,
                 alpha,
-                layout.width - 24.0,
+                layout.width - 14.0,
             );
             if interactive {
                 self.hit(
@@ -1327,7 +2052,7 @@ impl Canvas<'_> {
         let backing = dial_backing(self.opacity, prefs.appearance.blur);
         for (slot, i) in s.rail_visible().enumerate() {
             let progress = a.unfold(slot, count);
-            let travel = a.travel(progress, height);
+            let travel = a.travel(progress, pill_h);
             let phase = orb::trace_phase(progress);
             let trace_alpha = if matches!(s.screen, Screen::Dot | Screen::Rail) {
                 1.
@@ -1337,13 +2062,92 @@ impl Canvas<'_> {
             let alpha = alpha * smoothstep(0.55, 0.93, progress);
             let m = &s.db.models()[i];
             let summary = s.rail_summary(i);
-            let target = rows + (slot as f64 + 0.5) * layout.row;
-            let y = center_y + (target - center_y) * travel - layout.row * 0.5;
-            let cy = y + layout.row * 0.5;
+            let slot_mid = rows + (slot as f64 + 0.5) * layout.row;
+            let ring_target = if minimal_pill {
+                slot_mid - 9.0
+            } else {
+                slot_mid
+            };
+            let cy = center_y + (ring_target - center_y) * travel;
+            let y = center_y + (slot_mid - center_y) * travel - layout.row * 0.5;
             let (provider_id, c) = provider(&m.name);
             let frac = a.ring_frac[slot].value;
             let hov = a.slot_hover[slot].value.clamp(0.0, 1.0);
             let pinned = a.pin_active[slot].value.clamp(0.0, 1.0);
+            let (value, caption) = summary.rail_readout(prefs);
+            let money = prefs.display == Display::Money;
+            let value_width = if money { 74.0 } else { 52.0 };
+            if interactive {
+                self.hit(
+                    rect(right - layout.width, y, layout.width, layout.row),
+                    Action::Pin(i),
+                );
+            }
+            let icon_x = right - a.ring_offset(s, travel);
+            let grow = smoothstep(0.59, 0.97, progress);
+            let fill = smoothstep(0.64, 0.98, phase);
+
+            if minimal_pill {
+                minimal_ring(
+                    icon_x,
+                    cy,
+                    summary.limit_label().map(|_| frac * grow),
+                    alpha,
+                    hov,
+                );
+                let diameter = 17.5;
+                self.icons.draw(
+                    &m.name,
+                    icon_x,
+                    cy,
+                    diameter,
+                    alpha * fill,
+                    prefs.appearance.colored_icons,
+                );
+                if phase > 0. && phase < 1. && !a.reduce_motion {
+                    let size = if provider_id.is_empty() {
+                        34.
+                    } else {
+                        diameter
+                    };
+                    trace::draw(provider_id, icon_x, cy, size, phase, trace_alpha);
+                }
+                let label_a = alpha * smoothstep(0.72, 0.92, travel);
+                if let Some(agent) = source_badge(&m.name, provider_id) {
+                    let bx = icon_x - 13.5;
+                    let by = cy + 12.5;
+                    circle_a(bx, by, 8.2, MINIMAL_SURFACE, label_a);
+                    circle_a(bx, by, 6.8, Color(0x282a30, 0xffffff), label_a);
+                    self.icons.draw(agent, bx, by, 10.0, label_a, false);
+                }
+                let label_y = cy + 28.5;
+                let value_col = if value == "—" {
+                    DIM
+                } else {
+                    lerp_color(Color(0xe6e8ee, 0x151922), TEXT, hov)
+                };
+                text_a(
+                    &value,
+                    icon_x,
+                    label_y,
+                    12.5,
+                    value_col,
+                    label_a,
+                    0.5,
+                    layout.width - 10.0,
+                    true,
+                );
+                if pinned > 0.01 {
+                    let pin_col = if summary.limit_label().is_some() {
+                        usage_color(frac)
+                    } else {
+                        c
+                    };
+                    circle_a(icon_x, label_y + 10.5, 2.0, pin_col, label_a * pinned);
+                }
+                continue;
+            }
+
             let inset = if prefs.minimal { 4.0 } else { 7.0 };
             rounded_a(
                 rect(
@@ -1357,17 +2161,6 @@ impl Canvas<'_> {
                 alpha * hov * 0.12,
             );
             rounded_a(rect(x + inset, cy - 8.0, 2.0, 16.0), 1.0, c, alpha * pinned);
-            let (value, caption) = summary.rail_readout(prefs);
-            let money = prefs.display == Display::Money;
-            let value_width = if money { 74.0 } else { 52.0 };
-            if interactive {
-                self.hit(
-                    rect(right - layout.width, y, layout.width, layout.row),
-                    Action::Pin(i),
-                );
-            }
-            let icon_x = right - a.ring_offset(s, travel);
-            let grow = smoothstep(0.59, 0.97, progress);
             ring(
                 icon_x,
                 cy,
@@ -1378,7 +2171,6 @@ impl Canvas<'_> {
                 backing,
             );
             let diameter = if prefs.minimal { 24. } else { 16. };
-            let fill = smoothstep(0.64, 0.98, phase);
             self.icons.draw(
                 &m.name,
                 icon_x,
@@ -1397,38 +2189,13 @@ impl Canvas<'_> {
             }
             // Delay labels until the rings have cleared their text columns.
             let alpha = alpha * smoothstep(0.72, 0.92, travel);
-            if prefs.minimal {
+            if compact {
                 if let Some(agent) = source_badge(&m.name, provider_id) {
                     let bx = icon_x - 14.0;
                     let by = cy + 14.0;
                     circle_a(bx, by, 10.5, SURFACE, alpha);
                     circle_a(bx, by, 9.0, Color(0x303138, 0xffffff), alpha);
                     self.icons.draw(agent, bx, by, 13.0, alpha, false);
-                }
-                if compact {
-                    continue;
-                }
-                let labeled = prefs.display == Display::Percent;
-                let size = if labeled && !summary.use_token_fallback() {
-                    19.
-                } else {
-                    17.
-                };
-                let column = layout.width - 64.0;
-                let value_x = right - 10.0 - column * 0.5 + (1. - travel) * 40.;
-                text_a(
-                    &value,
-                    value_x,
-                    if labeled { cy - 6.5 } else { cy },
-                    size,
-                    if value == "—" { DIM } else { TEXT },
-                    alpha,
-                    0.5,
-                    column,
-                    true,
-                );
-                if labeled {
-                    mid_a(&caption, value_x, cy + 10.5, 10., DIM, alpha, column + 3.);
                 }
                 continue;
             }
@@ -1567,45 +2334,69 @@ impl Canvas<'_> {
             let cx = start + step * (i as f64 + 0.5);
             let active = (1. - (pos - i as f64).abs()).clamp(0., 1.);
             let fg = lerp_color(DIM, TEXT, active);
-            let icon_x = cx - [36., 16., 0.][i];
-            // A fixed example keeps the widths comparable even with no models.
-            for dot in 0..18 {
-                let angle = std::f64::consts::TAU * dot as f64 / 18.;
-                let (sin, cos) = angle.sin_cos();
-                let (color, opacity) = if dot < 13 {
-                    (meter_color(dot as f64 / 12.), 1.)
-                } else {
-                    (DIM, 0.45)
-                };
-                circle_a(
-                    icon_x + sin * 10.,
-                    y - cos * 10.,
-                    0.95,
-                    color,
-                    alpha * opacity,
-                );
-            }
-            self.icons
-                .draw("Claude", icon_x, y, 13., alpha * (1. - t), false);
-            self.icons.draw("Claude", icon_x, y, 13., alpha * t, true);
-            if i == 0 {
-                left_a("Claude", cx - 20., y, 10., fg, alpha, 35.);
-            }
-            if i < 2 {
-                right_a(
-                    "72%",
-                    cx + if i == 0 { 46. } else { 26. },
-                    y,
-                    10.,
+            if i == 1 {
+                // Minimal preview: solid semantic ring with value stacked cleanly below.
+                let ry = r.origin.y + 14.0;
+                let rad = 8.5;
+                let track = NSBezierPath::bezierPathWithOvalInRect(rect(
+                    cx - rad,
+                    ry - rad,
+                    rad * 2.0,
+                    rad * 2.0,
+                ));
+                track.setLineWidth(2.0);
+                color_a(MINIMAL_TRACK, alpha).setStroke();
+                track.stroke();
+                let arc = minimal_arc_path(cx, ry, rad, 0.73);
+                arc.setLineWidth(2.2);
+                color_a(usage_color(0.73), alpha).setStroke();
+                arc.stroke();
+                self.icons
+                    .draw("Claude", cx, ry, 9.5, alpha * (1. - t), false);
+                self.icons.draw("Claude", cx, ry, 9.5, alpha * t, true);
+                text_w(
+                    "73%",
+                    cx,
+                    r.origin.y + 29.0,
+                    8.5,
+                    W_MEDIUM,
                     fg,
                     alpha,
-                    28.,
+                    0.5,
+                    36.0,
+                    true,
                 );
+            } else {
+                let icon_x = cx - [36., 0., 0.][i];
+                // A fixed example keeps the widths comparable even with no models.
+                for dot in 0..18 {
+                    let angle = std::f64::consts::TAU * dot as f64 / 18.;
+                    let (sin, cos) = angle.sin_cos();
+                    let (color, opacity) = if dot < 13 {
+                        (meter_color(dot as f64 / 12.), 1.)
+                    } else {
+                        (DIM, 0.45)
+                    };
+                    circle_a(
+                        icon_x + sin * 10.,
+                        y - cos * 10.,
+                        0.95,
+                        color,
+                        alpha * opacity,
+                    );
+                }
+                self.icons
+                    .draw("Claude", icon_x, y, 13., alpha * (1. - t), false);
+                self.icons.draw("Claude", icon_x, y, 13., alpha * t, true);
+                if i == 0 {
+                    left_a("Claude", cx - 20., y, 10., fg, alpha, 35.);
+                    right_a("72%", cx + 46., y, 10., fg, alpha, 28.);
+                }
             }
             text_w(
                 label,
                 cx,
-                r.origin.y + 41.,
+                r.origin.y + 43.,
                 11.5,
                 if active > 0.5 { W_SEMIBOLD } else { W_MEDIUM },
                 fg,
@@ -4095,5 +4886,30 @@ mod tests {
             assert_eq!(provider(name).0, icon);
             assert_eq!(source_badge(name, icon), badge);
         }
+    }
+
+    #[test]
+    fn minimal_usage_color_follows_green_yellow_orange_red_ramp() {
+        let rgb = |c: Color| ((c.0 >> 16) & 255, (c.0 >> 8) & 255, c.0 & 255);
+        // Low (7%, 21%): vibrant emerald green (G dominant)
+        for low in [0.07, 0.21] {
+            let (r, g, b) = rgb(usage_color(low));
+            assert!(g > r && g > b, "expected green at {low}: ({r},{g},{b})");
+        }
+        // Mid (52%): luminous warm yellow (R and G both high, B low)
+        let (r, g, b) = rgb(usage_color(0.52));
+        assert!(
+            r > 200 && g > 200 && b < 80,
+            "expected yellow: ({r},{g},{b})"
+        );
+        // High (73%): vivid coral orange-red (R dominant, moderate G)
+        let (r, g, b) = rgb(usage_color(0.73));
+        assert!(
+            r > 210 && (60..130).contains(&g) && b < 80,
+            "expected orange-red: ({r},{g},{b})"
+        );
+        // Full (100%): crimson red
+        let (r, g, b) = rgb(usage_color(1.0));
+        assert!(r > 230 && g < 90 && b < 80, "expected red: ({r},{g},{b})");
     }
 }

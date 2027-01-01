@@ -1,16 +1,24 @@
 //! The rail and its sliding detail tab share one fill, outline and blur mask.
 use super::*;
-use crate::anim::{Anim, CARD_WIDTH, rail_layout, smoothstep};
+use crate::anim::{
+    Anim, MINIMAL_GEAR_D, MINIMAL_GEAR_GAP, card_gap, card_width, is_minimal_pill, rail_layout,
+    smoothstep,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Shape {
     pub size: NSSize,
     pub shell: NSRect,
-    reverse: bool,
+    pub minimal_pill: bool,
+    pub reverse: bool,
     top_dock: bool,
     radius: f64,
     lip: f64,
     pub card: NSRect,
+    pub arrow_y: f64,
+    pub arrow_w: f64,
+    pub gear: Option<NSRect>,
+    pub gear_alpha: f64,
     pub reveal: f64,
 }
 
@@ -19,44 +27,157 @@ impl Shape {
         let cy = size.height * 0.5;
         let w = a.shell_w.value.max(4.0);
         let layout = rail_layout(s);
+        let minimal_pill = is_minimal_pill(s.db.settings);
+        let full_card_w = card_width(s);
         let open = a.card_open.value.clamp(0., 1.) * smoothstep(320., layout.width + 4., w);
         // As settings expand, the wider shell covers the retracting tab.
         // During a fold the tab stays attached to the moving left edge.
-        let width = (CARD_WIDTH * open - (w - layout.width).max(0.)).max(0.);
-        let reveal = width / CARD_WIDTH;
+        let width = (full_card_w * open - (w - layout.width).max(0.)).max(0.);
+        let reveal = (width / full_card_w).clamp(0., 1.);
         let reverse = desktop::card_on_right(s.db.settings);
         let top_dock = s.db.settings.edge == Edge::Top;
         let y = cy + a.card_slot_y.value;
+        let card_y = if top_dock { y.max(0.) } else { y };
+        let gap = card_gap(s) * smoothstep(0.12, 0.82, reveal);
+        let arrow_w = if minimal_pill {
+            11.0 * smoothstep(0.18, 0.82, reveal)
+        } else {
+            0.0
+        };
         let card = rect(
             if reverse {
-                size.width
+                size.width + gap
             } else {
-                size.width - w - width
+                size.width - w - gap - width
             },
-            if top_dock { y.max(0.) } else { y },
+            card_y,
             width,
             a.card_h.value,
         );
+        let shell = rect(
+            size.width - w,
+            cy + a.shell_top.value,
+            w,
+            a.shell_h.value.max(2.),
+        );
+        let rail_alpha = a.effective_rail_alpha(s);
+        let gear_t = if minimal_pill {
+            rail_alpha * smoothstep(0.65, 0.96, 1.0 - a.dot_alpha.value)
+        } else {
+            0.0
+        };
+        let gear = if gear_t > 0.01 {
+            let scale = 0.65 + 0.35 * gear_t;
+            let d = MINIMAL_GEAR_D * scale;
+            let cx = shell.origin.x + shell.size.width * 0.5;
+            let target_cy =
+                shell.origin.y + shell.size.height + MINIMAL_GEAR_GAP + MINIMAL_GEAR_D * 0.5;
+            let start_cy = shell.origin.y + shell.size.height - MINIMAL_GEAR_D * 0.35;
+            let gcy = start_cy + (target_cy - start_cy) * gear_t;
+            Some(rect(cx - d * 0.5, gcy - d * 0.5, d, d))
+        } else {
+            None
+        };
+        let raw_arrow_y = cy + a.card_arrow_y.value;
+        let pad_y = 22.0_f64.min((card.size.height * 0.5 - 1.0).max(0.0));
+        let arrow_y = raw_arrow_y.clamp(
+            card.origin.y + pad_y,
+            (card.origin.y + card.size.height - pad_y).max(card.origin.y + pad_y),
+        );
         Self {
             size,
+            shell,
+            minimal_pill,
             reverse,
             top_dock,
-            shell: rect(
-                size.width - w,
-                cy + a.shell_top.value,
-                w,
-                a.shell_h.value.max(2.),
-            ),
             radius: a.shell_r.value.max(0.),
             lip: a.shell_lip.value.max(0.),
             card,
+            arrow_y,
+            arrow_w,
+            gear,
+            gear_alpha: gear_t,
             reveal,
         }
     }
 
-    /// Trace the outside once. Separate rounded rectangles would leave
-    /// gaps in the corners or a double tint where the glass overlaps.
-    pub fn outline(self) -> Retained<NSBezierPath> {
+    pub fn gear_bottom(self) -> f64 {
+        self.gear
+            .map_or(self.shell.origin.y + self.shell.size.height, |g| {
+                g.origin.y + g.size.height + 6.0
+            })
+    }
+
+    /// Floating speech-bubble popover with a triangular pointer aimed at the hovered ring.
+    pub fn card_outline(self) -> Option<Retained<NSBezierPath>> {
+        if !self.minimal_pill || self.reveal <= 0.005 || self.card.size.width <= 2.0 {
+            return None;
+        }
+        let x0 = self.card.origin.x;
+        let x1 = x0 + self.card.size.width;
+        let y0 = self.card.origin.y;
+        let y1 = y0 + self.card.size.height;
+        let r = 16.0_f64
+            .min(self.card.size.width * 0.5)
+            .min(self.card.size.height * 0.5);
+        let p = NSBezierPath::bezierPath();
+        const K: f64 = 1. - 0.55228475;
+        let turn = |x: f64, y: f64, (ax, ay): (f64, f64), (bx, by): (f64, f64)| {
+            p.lineToPoint(NSPoint::new(x + ax, y + ay));
+            p.curveToPoint_controlPoint1_controlPoint2(
+                NSPoint::new(x + bx, y + by),
+                NSPoint::new(x + K * ax, y + K * ay),
+                NSPoint::new(x + K * bx, y + K * by),
+            );
+        };
+        let aw = self.arrow_w;
+        let half = 8.5_f64.min(((y1 - y0) * 0.5 - r - 1.0).max(0.0));
+        let ay = self
+            .arrow_y
+            .clamp(y0 + r + half, (y1 - r - half).max(y0 + r + half));
+
+        // Trace clockwise starting from top edge after top-left corner.
+        p.moveToPoint(NSPoint::new(x0 + r, y0));
+        turn(x1, y0, (-r, 0.), (0., r));
+        if !self.reverse && aw > 0.5 && half > 1.0 {
+            p.lineToPoint(NSPoint::new(x1, ay - half));
+            p.curveToPoint_controlPoint1_controlPoint2(
+                NSPoint::new(x1 + aw, ay),
+                NSPoint::new(x1 + aw * 0.25, ay - half * 0.45),
+                NSPoint::new(x1 + aw * 0.88, ay - 1.6),
+            );
+            p.curveToPoint_controlPoint1_controlPoint2(
+                NSPoint::new(x1, ay + half),
+                NSPoint::new(x1 + aw * 0.88, ay + 1.6),
+                NSPoint::new(x1 + aw * 0.25, ay + half * 0.45),
+            );
+        }
+        turn(x1, y1, (0., -r), (-r, 0.));
+        turn(x0, y1, (r, 0.), (0., -r));
+        if self.reverse && aw > 0.5 && half > 1.0 {
+            p.lineToPoint(NSPoint::new(x0, ay + half));
+            p.curveToPoint_controlPoint1_controlPoint2(
+                NSPoint::new(x0 - aw, ay),
+                NSPoint::new(x0 - aw * 0.25, ay + half * 0.45),
+                NSPoint::new(x0 - aw * 0.88, ay + 1.6),
+            );
+            p.curveToPoint_controlPoint1_controlPoint2(
+                NSPoint::new(x0, ay - half),
+                NSPoint::new(x0 - aw * 0.88, ay - 1.6),
+                NSPoint::new(x0 - aw * 0.25, ay - half * 0.45),
+            );
+        }
+        turn(x0, y0, (0., r), (r, 0.));
+        p.closePath();
+        Some(p)
+    }
+
+    pub fn gear_outline(self) -> Option<Retained<NSBezierPath>> {
+        self.gear.map(NSBezierPath::bezierPathWithOvalInRect)
+    }
+
+    /// Trace the main edge-docked shell (including attached card when not in Minimal pill mode).
+    pub fn shell_outline(self) -> Retained<NSBezierPath> {
         let x = self.shell.origin.x;
         let right = x + self.shell.size.width;
         let top = self.shell.origin.y;
@@ -86,7 +207,7 @@ impl Shape {
             p.moveToPoint(pt(right, top - lip));
             turn(right, top, (0., -lip), (-lip, 0.));
         }
-        if self.reveal > 0.005 {
+        if !self.minimal_pill && self.reveal > 0.005 {
             let left = x - self.card.size.width;
             // Grow tall cards out of short rails without exposing a thin
             // vertical strip on the first or last frames of the animation.
@@ -135,6 +256,18 @@ impl Shape {
             turn(right, bottom, (-lip, 0.), (0., lip));
         }
         p.closePath();
+        p
+    }
+
+    /// Combined outline used for the vibrancy blur mask (shell + floating gear + Minimal popover).
+    pub fn outline(self) -> Retained<NSBezierPath> {
+        let p = self.shell_outline();
+        if let Some(gear) = self.gear_outline() {
+            p.appendBezierPath(&gear);
+        }
+        if let Some(card) = self.card_outline() {
+            p.appendBezierPath(&card);
+        }
         p
     }
 
@@ -221,9 +354,10 @@ mod tests {
     #[test]
     fn detail_and_rail_share_a_continuous_outline_during_hover_and_pin() {
         autoreleasepool(|_| {
-            for count in [1, MAX_RAIL] {
+            for (count, minimal, compact) in [(1, false, false), (MAX_RAIL, true, true)] {
                 let mut s = State::default();
-                s.db.settings.minimal = count > 1;
+                s.db.settings.minimal = minimal;
+                s.db.settings.compact = compact;
                 s.db.settings.verbose = count == 1;
                 for i in 0..count {
                     s.db.live.push(Model::new(format!("Model {i}")));
@@ -253,6 +387,42 @@ mod tests {
                     assert_eq!(a.card_open.target, 1.);
                 }
             }
+        });
+    }
+
+    #[test]
+    fn minimal_pill_floats_speech_bubble_popover_and_gear_button() {
+        autoreleasepool(|_| {
+            let mut s = State::default();
+            s.db.settings.minimal = true;
+            s.db.settings.compact = false;
+            for i in 0..3 {
+                s.db.live.push(Model::new(format!("Model {i}")));
+            }
+            let mut a = Anim::at_dot();
+            a.sync(&s);
+            for _ in 0..180 {
+                a.step(1. / 120.);
+            }
+            s.hover = Some(0);
+            a.sync(&s);
+            for _ in 0..180 {
+                a.step(1. / 120.);
+            }
+            let (w, h) = a.required_canvas(&s);
+            let shape = Shape::new(&s, &a, NSSize::new(w, h));
+            assert!(shape.minimal_pill);
+            assert!(shape.gear.is_some());
+            assert!(shape.card.origin.x + shape.card.size.width < shape.shell.origin.x);
+            let card_path = shape.card_outline().expect("speech-bubble card path");
+            // Arrow tip reaches past card right edge toward hovered ring.
+            assert!(card_path.containsPoint(NSPoint::new(
+                shape.card.origin.x + shape.card.size.width + shape.arrow_w * 0.5,
+                shape.arrow_y,
+            )));
+            // Floating circular gear sits cleanly below the pill bottom.
+            let g = shape.gear.unwrap();
+            assert!(g.origin.y > shape.shell.origin.y + shape.shell.size.height);
         });
     }
 }
